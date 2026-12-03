@@ -2,16 +2,23 @@
 //!
 //! Displays a ranked list of players with their damage/healing output.
 
+use std::sync::Arc;
+
+use baras_core::PlayerMetrics;
 use baras_core::context::OverlayAppearanceConfig;
-use baras_types::{ClassColorConfig, ClassIconMode, formatting};
+use baras_types::metric_template::{self, MetricTemplate, Segment};
+use baras_types::{ClassColorConfig, ClassIconMode, MAX_BAR_GAP, MAX_BAR_RADIUS};
 use tiny_skia::Color;
 
+use super::metric_samples::sample_metrics;
+use super::metric_values::{entry_value, footer_value};
+use super::samples::rows_that_fit;
 use super::{Overlay, OverlayConfigUpdate, OverlayData};
 use crate::frame::OverlayFrame;
 use crate::platform::{OverlayConfig, PlatformError};
 use crate::utils::color_from_rgba;
 use crate::widgets::colors;
-use crate::widgets::{draw_icon_placeholder, Footer, Header, ProgressBar};
+use crate::widgets::{Footer, Header, ProgressBar, draw_icon_placeholder};
 
 /// Entry in a DPS/HPS metric
 #[derive(Debug, Clone)]
@@ -47,6 +54,8 @@ pub struct MetricEntry {
     pub display_value: Option<String>,
     /// Pre-formatted total string (overrides format_compact when set)
     pub display_total: Option<String>,
+    /// The player's full stats, for template placeholders beyond rate/total
+    pub player: Option<Arc<PlayerMetrics>>,
 }
 
 /// Payload for a metric overlay data update
@@ -78,6 +87,7 @@ impl MetricEntry {
             is_enemy: false,
             display_value: None,
             display_total: None,
+            player: None,
         }
     }
 
@@ -144,11 +154,9 @@ const BASE_HEIGHT: f32 = 200.0;
 /// Base layout values (at BASE_WIDTH x BASE_HEIGHT)
 const BASE_BAR_HEIGHT: f32 = 20.0;
 const BASE_BAR_SPACING: f32 = 4.0;
-const BASE_PADDING: f32 = 8.0;
 const MIN_BAR_HEIGHT_ABSOLUTE: f32 = 16.0; // Absolute minimum bar height (not scaled)
 const MIN_BAR_SPACING_ABSOLUTE: f32 = 2.0; // Absolute minimum spacing (not scaled)
 const BASE_FONT_SIZE: f32 = 14.0;
-
 
 /// A specialized DPS/HPS metric overlay
 pub struct MetricOverlay {
@@ -156,6 +164,8 @@ pub struct MetricOverlay {
     entries: Vec<MetricEntry>,
     title: String,
     appearance: OverlayAppearanceConfig,
+    /// `appearance.template`, parsed
+    template: MetricTemplate,
     show_empty_bars: bool,
     stack_from_bottom: bool,
     scaling_factor: f32,
@@ -188,7 +198,6 @@ impl MetricOverlay {
         config: OverlayConfig,
         title: &str,
         appearance: OverlayAppearanceConfig,
-        background_alpha: u8,
         show_empty_bars: bool,
         stack_from_bottom: bool,
         scaling_factor: f32,
@@ -199,13 +208,13 @@ impl MetricOverlay {
         gradient_intensity: f32,
     ) -> Result<Self, PlatformError> {
         let mut frame = OverlayFrame::new(config, BASE_WIDTH, BASE_HEIGHT)?;
-        frame.set_background_alpha(background_alpha);
         frame.set_label(title);
 
         Ok(Self {
             frame,
             entries: Vec::new(),
             title: title.to_string(),
+            template: MetricTemplate::parse(&appearance.template),
             appearance,
             show_empty_bars,
             stack_from_bottom,
@@ -225,12 +234,8 @@ impl MetricOverlay {
 
     /// Update appearance config
     pub fn set_appearance(&mut self, appearance: OverlayAppearanceConfig) {
+        self.template = MetricTemplate::parse(&appearance.template);
         self.appearance = appearance;
-    }
-
-    /// Update background alpha
-    pub fn set_background_alpha(&mut self, alpha: u8) {
-        self.frame.set_background_alpha(alpha);
     }
 
     /// Update show empty bars setting
@@ -288,13 +293,82 @@ impl MetricOverlay {
         self.entries.len()
     }
 
-    /// Render the metric
+    /// How far the whole layout (header, bars, footer) must shrink to fit the
+    /// window at the user's scale; 1.0 when it already fits. Stops where bars
+    /// would drop under their minimum height, leaving the rest to bar compression.
+    fn fit_to_window(&self, height: f32) -> f32 {
+        let scale = self.frame.scale_factor();
+        let visible = || self.entries.iter().filter(|e| self.show_empty_bars || e.value != 0);
+        let n = visible().count().min(self.appearance.max_entries as usize) as f32;
+        if n == 0.0 || scale <= 0.0 {
+            return 1.0;
+        }
+        let divided = visible().any(|e| e.is_enemy) && visible().any(|e| !e.is_enemy);
+        let bar = BASE_BAR_HEIGHT * self.scaling_factor;
+        let gap = self.appearance.bar_gap.unwrap_or(4.0).clamp(0.0, MAX_BAR_GAP);
+        // Mirrors render's layout; every term is linear in the scale
+        let total = |s: f32| {
+            let spacing = BASE_BAR_SPACING * s;
+            let header = Header::space(self.appearance.show_header, BASE_FONT_SIZE * s, spacing, s);
+            let footer = match self.appearance.show_footer {
+                true => 2.0 + spacing + BASE_FONT_SIZE * self.font_scale * s + 6.0 * s,
+                false => 0.0,
+            };
+            let divider = if divided { spacing * 2.0 + 2.0 } else { 0.0 };
+            self.frame.edge_margin() * 2.0 + header + n * bar * s + (n - 1.0) * gap + divider + footer
+        };
+        if total(scale) <= height {
+            return 1.0;
+        }
+        let flat = total(0.0);
+        let per_scale = total(1.0) - flat;
+        let fitted = ((height - flat) / per_scale).max(MIN_BAR_HEIGHT_ABSOLUTE / bar);
+        (fitted / scale).min(1.0)
+    }
+
+    /// Rows that fit the window at the un-shrunk row size, capped by `max_entries`
+    fn sample_count(&self) -> usize {
+        let scale = self.frame.scale_factor();
+        let spacing = self.frame.scaled(BASE_BAR_SPACING);
+        let header = Header::space(
+            self.appearance.show_header,
+            self.frame.scaled(BASE_FONT_SIZE),
+            spacing,
+            scale,
+        );
+        let footer = match self.appearance.show_footer {
+            true => 2.0 + spacing + self.frame.scaled(BASE_FONT_SIZE * self.font_scale.clamp(0.3, 3.0)) + 6.0 * scale,
+            false => 0.0,
+        };
+        let available = self.frame.height() as f32 - self.frame.edge_margin() * 2.0 - header - footer;
+        let row = self.frame.scaled(BASE_BAR_HEIGHT * self.scaling_factor);
+        let gap = self.appearance.bar_gap.unwrap_or(4.0).clamp(0.0, MAX_BAR_GAP);
+        rows_that_fit(available, row, gap, self.appearance.max_entries as usize)
+    }
+
+    /// Render the metric; in move mode with nothing live to show, samples stand in
     pub fn render(&mut self) {
+        let nothing_live = !self.entries.iter().any(|e| self.show_empty_bars || e.value != 0);
+        if self.frame.is_in_move_mode() && nothing_live {
+            self.frame.set_fit(1.0);
+            let samples = sample_metrics(self.sample_count());
+            let live = std::mem::replace(&mut self.entries, samples);
+            self.render_layout();
+            self.entries = live;
+        } else {
+            self.render_layout();
+        }
+    }
+
+    fn render_layout(&mut self) {
         let width = self.frame.width() as f32;
         let height = self.frame.height() as f32;
+        self.frame.set_fit(1.0);
+        let fit = self.fit_to_window(height);
+        self.frame.set_fit(fit);
 
         // Get scaled layout values
-        let padding = self.frame.scaled(BASE_PADDING);
+        let padding = self.frame.edge_margin();
         // Base font size for the header (NOT affected by font_scale or scaling_factor)
         let base_font_size = self.frame.scaled(BASE_FONT_SIZE);
         // Font scale from global metric settings â€” affects bar text and footer, not header
@@ -302,11 +376,9 @@ impl MetricOverlay {
         let bar_font_size = self.frame.scaled(BASE_FONT_SIZE * font_scale);
         let scaled_bar_height = BASE_BAR_HEIGHT * self.scaling_factor;
         let ideal_bar_height = self.frame.scaled(scaled_bar_height);
-        // Inter-bar gap is proportional to bar height so it stays consistent
-        // across scales/resolutions. 0.0 = connected (no gap). Default 0.2
-        // reproduces the legacy fixed 4px gap at the default 20px bar height.
-        let spacing_ratio = self.appearance.bar_spacing_ratio.clamp(0.0, 0.6);
-        let bar_spacing = ideal_bar_height * spacing_ratio;
+        // Inter-bar gap in flat pixels: never scaled, so growing the overlay
+        // spends the window on bars rather than whitespace. 0 = connected
+        let bar_spacing = self.appearance.bar_gap.unwrap_or(4.0).clamp(0.0, MAX_BAR_GAP);
         // Header/footer separators keep a stable gap regardless of bar density.
         let header_spacing = self.frame.scaled(BASE_BAR_SPACING);
         // Use absolute minimum bar height (not scaled) to handle extreme aspect ratios
@@ -316,9 +388,23 @@ impl MetricOverlay {
         let font_color = color_from_rgba(self.appearance.font_color);
         let bar_color = color_from_rgba(self.appearance.bar_color);
 
-        // Get display options (totals suppressed during warzones)
-        let show_total = self.appearance.show_total && !self.hide_totals;
-        let show_per_second = self.appearance.show_per_second;
+        // Columns showing totals are suppressed during warzones
+        let adjusted_template;
+        let private = crate::stream_privacy::active();
+        let template = if self.hide_totals || private {
+            let mut template = self.template.clone();
+            if self.hide_totals {
+                template = template.without_totals();
+            }
+            if private {
+                template.center.retain(is_stream_metric_segment);
+                template.right.retain(is_stream_metric_segment);
+            }
+            adjusted_template = template;
+            &adjusted_template
+        } else {
+            &self.template
+        };
 
         // Limit to the max_entries highest values overall, then display in the
         // original friendly-first order: entries are sorted friendly then enemy,
@@ -333,9 +419,7 @@ impl MetricOverlay {
             .map(|(i, _)| i)
             .collect();
         if visible_idx.len() > max_entries {
-            visible_idx.select_nth_unstable_by_key(max_entries - 1, |&i| {
-                std::cmp::Reverse(self.entries[i].value)
-            });
+            visible_idx.select_nth_unstable_by_key(max_entries - 1, |&i| std::cmp::Reverse(self.entries[i].value));
             visible_idx.truncate(max_entries);
             visible_idx.sort_unstable();
         }
@@ -343,11 +427,8 @@ impl MetricOverlay {
         let num_entries = visible_entries.len();
 
         // PvP faction divider: entries are sorted friendly-first, so a single
-        // friendlyâ†’enemy transition marks where the separator line goes
-        let divider_before = visible_entries
-            .iter()
-            .position(|e| e.is_enemy)
-            .filter(|&i| i > 0);
+        // friendly→enemy transition marks where the separator line goes
+        let divider_before = visible_entries.iter().position(|e| e.is_enemy).filter(|&i| i > 0);
         let divider_space = if divider_before.is_some() {
             header_spacing * 2.0 + 2.0
         } else {
@@ -357,8 +438,7 @@ impl MetricOverlay {
         // Calculate space reserved for header and footer (uses base_font_size, unaffected by font_scale)
         // Footer: 2.0 (separator offset) + spacing + font_size + buffer
         let scale = self.frame.scale_factor();
-        let header_space =
-            Header::space(self.appearance.show_header, base_font_size, header_spacing, scale);
+        let header_space = Header::space(self.appearance.show_header, base_font_size, header_spacing, scale);
         let footer_space = if self.appearance.show_footer {
             2.0 + header_spacing + bar_font_size + 6.0 * scale // separator + spacing + text + buffer
         } else {
@@ -375,16 +455,10 @@ impl MetricOverlay {
 
             if ideal_total > available_for_bars && ideal_total > 0.0 {
                 // Compress both bars and spacing proportionally (divider stays fixed)
-                let compression_ratio =
-                    (available_for_bars - divider_space).max(0.0) / (ideal_total - divider_space);
+                let compression_ratio = (available_for_bars - divider_space).max(0.0) / (ideal_total - divider_space);
                 let compressed_bar = (ideal_bar_height * compression_ratio).max(min_bar_height);
-                // Preserve a fully-connected look (ratio 0) under compression;
-                // otherwise keep a readable minimum gap.
-                let min_spacing = if spacing_ratio <= 0.0 {
-                    0.0
-                } else {
-                    MIN_BAR_SPACING_ABSOLUTE
-                };
+                // Never widen a gap under compression (0 stays connected)
+                let min_spacing = bar_spacing.min(MIN_BAR_SPACING_ABSOLUTE);
                 let compressed_spacing = (bar_spacing * compression_ratio).max(min_spacing);
                 (compressed_bar, compressed_spacing)
             } else {
@@ -396,9 +470,7 @@ impl MetricOverlay {
 
         // Calculate total height of all bars (for content height and layout)
         let total_bars_height = if num_entries > 0 {
-            num_entries as f32 * bar_height
-                + (num_entries.saturating_sub(1)) as f32 * effective_spacing
-                + divider_space
+            num_entries as f32 * bar_height + (num_entries.saturating_sub(1)) as f32 * effective_spacing + divider_space
         } else {
             0.0
         };
@@ -432,8 +504,7 @@ impl MetricOverlay {
                 // When stacking from bottom, the content starts higher up from
                 // bars_start_y by the header and padding, so align the background there
                 let content_y = bars_start_y - header_space - padding;
-                self.frame
-                    .begin_frame_with_content_rect(content_y, content_height);
+                self.frame.begin_frame_with_content_rect(content_y, content_height);
             } else {
                 self.frame.begin_frame_with_content_height(content_height);
             }
@@ -442,7 +513,8 @@ impl MetricOverlay {
         }
 
         let content_width = width - padding * 2.0;
-        let bar_radius = 4.0 * self.frame.scale_factor();
+        let bar_radius =
+            self.appearance.bar_radius.unwrap_or(4.0).clamp(0.0, MAX_BAR_RADIUS) * self.frame.scale_factor();
 
         // Draw header just above the first bar (uses base_font_size, not bar_font_size)
         let mut y = if self.appearance.show_header {
@@ -461,10 +533,7 @@ impl MetricOverlay {
         };
 
         // Find max value for scaling (use actual rate values, not max_value field)
-        let max_val = visible_entries
-            .iter()
-            .map(|e| e.value as f64)
-            .fold(1.0, f64::max);
+        let max_val = visible_entries.iter().map(|e| e.value as f64).fold(1.0, f64::max);
 
         // Draw entries using ProgressBar widget
         // Scale text font size proportionally if bars are compressed
@@ -480,16 +549,7 @@ impl MetricOverlay {
 
         // Calculate footer sums (friendly players only â€” enemy rows would
         // inflate the group total in PvP)
-        let rate_sum: i64 = visible_entries
-            .iter()
-            .filter(|e| !e.is_enemy)
-            .map(|e| e.value)
-            .sum();
-        let total_sum: i64 = visible_entries
-            .iter()
-            .filter(|e| !e.is_enemy)
-            .map(|e| e.total_value)
-            .sum();
+        let rate_sum: i64 = visible_entries.iter().filter(|e| !e.is_enemy).map(|e| e.value).sum();
 
         // Icon rendering setup
         // Discipline icons are opaque squares, so they get a dedicated
@@ -531,7 +591,9 @@ impl MetricOverlay {
 
             // Determine fill color: class color > custom entry color > configured bar_color
             let fill_color = if self.use_class_color {
-                entry.class_name.as_deref()
+                entry
+                    .class_name
+                    .as_deref()
                     .and_then(|n| self.class_colors.for_class_name(n))
                     .map(color_from_rgba)
                     .unwrap_or(bar_color)
@@ -561,13 +623,16 @@ impl MetricOverlay {
                 Color::from_rgba8(0, 0, 0, 0)
             };
 
-            let mut bar = ProgressBar::new(crate::stream_privacy::player_label(&entry.name, entry.role, entry.is_local, entry.entity_id).as_ref(), progress)
-                .with_fill_color(fill_color)
-                .with_bg_color(bg_color)
-                .with_text_color(font_color)
-                .with_gradient(self.appearance.bar_gradient)
-                .with_gradient_intensity(self.gradient_intensity)
-                .with_text_glow();
+            let mut bar = ProgressBar::new(
+                crate::stream_privacy::player_label(&entry.name, entry.role, entry.is_local, entry.entity_id).as_ref(),
+                progress,
+            )
+            .with_fill_color(fill_color)
+            .with_bg_color(bg_color)
+            .with_text_color(font_color)
+            .with_gradient(self.appearance.bar_gradient)
+            .with_gradient_intensity(self.gradient_intensity)
+            .with_text_glow();
 
             if entry.is_local {
                 bar = bar.with_bold_text();
@@ -586,44 +651,26 @@ impl MetricOverlay {
             bar = bar.with_label_offset(class_offset + role_offset);
 
             // Add split visualization if split data is available
-            if let Some(split_val) = entry.split_value {
-                if entry.value > 0 {
-                    let split_fraction = (split_val as f32 / entry.value as f32).clamp(0.0, 1.0);
-                    bar = bar.with_split(split_fraction);
-                    if let Some(color) = entry.split_color {
-                        bar = bar.with_split_color(color);
-                    }
+            if let Some(split_val) = entry.split_value
+                && entry.value > 0
+            {
+                let split_fraction = (split_val as f32 / entry.value as f32).clamp(0.0, 1.0);
+                bar = bar.with_split(split_fraction);
+                if let Some(color) = entry.split_color {
+                    bar = bar.with_split_color(color);
                 }
             }
 
-            // Add text based on show_total and show_per_second settings
-            // Per-second is always rightmost when enabled, total goes center or right
             let eu = self.european_number_format;
-            let rate_text = entry.display_value.clone().unwrap_or_else(|| {
-                formatting::format_compact(entry.value, eu)
-            });
-            let total_text = entry.display_total.clone().unwrap_or_else(|| {
-                formatting::format_compact(entry.total_value, eu)
-            });
-
-            if show_per_second && show_total {
-                bar = bar.with_center_text(total_text).with_right_text(rate_text);
-            } else if show_per_second {
-                bar = bar.with_right_text(rate_text);
-            } else if show_total {
-                bar = bar.with_right_text(total_text);
+            let value = |var| entry_value(var, entry, rate_sum, eu);
+            if !template.center.is_empty() {
+                bar = bar.with_center_text(metric_template::render(&template.center, value));
             }
-            // If neither, just show name (no values)
+            if !template.right.is_empty() {
+                bar = bar.with_right_text(metric_template::render(&template.right, value));
+            }
 
-            bar.render(
-                &mut self.frame,
-                bar_x,
-                y,
-                bar_w,
-                bar_height,
-                text_font_size,
-                bar_radius,
-            );
+            bar.render(&mut self.frame, bar_x, y, bar_w, bar_height, text_font_size, bar_radius);
 
             // Draw icon: discipline icons fill their reserved column, class
             // icons draw on top of the bar (role-tinted/white)
@@ -638,9 +685,7 @@ impl MetricOverlay {
                 };
                 if let Some(icon) = icon {
                     self.frame.draw_image_with_shadow(
-                        &icon.rgba,
-                        icon.width,
-                        icon.height,
+                        icon,
                         padding + icon_padding,
                         y + icon_padding,
                         icon_size,
@@ -665,9 +710,11 @@ impl MetricOverlay {
 
             if let Some(icon) = role_icon {
                 self.frame.draw_image_with_shadow(
-                    &icon.rgba, icon.width, icon.height,
-                    bar_x + class_offset + 2.0, y + (bar_height - role_size) / 2.0,
-                    role_size, role_size,
+                    icon,
+                    bar_x + class_offset + 2.0,
+                    y + (bar_height - role_size) / 2.0,
+                    role_size,
+                    role_size,
                 );
             }
 
@@ -677,29 +724,14 @@ impl MetricOverlay {
         // Draw footer using Footer widget
         if self.appearance.show_footer {
             let eu = self.european_number_format;
-            let footer = if show_per_second && show_total {
-                // Both enabled: show total sum in center, rate sum on right
-                Footer::new(formatting::format_compact(rate_sum, eu))
-                    .with_secondary(formatting::format_compact(total_sum, eu))
-                    .with_color(font_color)
-            } else if show_per_second {
-                // Rate only: show rate sum on right
-                Footer::new(formatting::format_compact(rate_sum, eu)).with_color(font_color)
-            } else if show_total {
-                // Total only: show total sum on right
-                Footer::new(formatting::format_compact(total_sum, eu)).with_color(font_color)
-            } else {
-                // Neither: empty footer (just separator)
-                Footer::new("").with_color(font_color)
-            };
+            let friendly = || visible_entries.iter().copied().filter(|e| !e.is_enemy);
+            let value = |var| footer_value(var, friendly(), eu);
+            let mut footer = Footer::new(metric_template::render(&template.right, value)).with_color(font_color);
+            if !template.center.is_empty() {
+                footer = footer.with_secondary(metric_template::render(&template.center, value));
+            }
 
-            footer.render(
-                &mut self.frame,
-                padding,
-                y,
-                content_width,
-                text_font_size,
-            );
+            footer.render(&mut self.frame, padding, y, content_width, text_font_size);
         }
 
         // End frame (resize indicator, commit)
@@ -710,6 +742,19 @@ impl MetricOverlay {
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 // Overlay Trait Implementation
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+// Metric variables contain only numbers. Free-form template text may carry names.
+fn is_stream_metric_segment(segment: &Segment) -> bool {
+    match segment {
+        Segment::Var(_) => true,
+        Segment::Text(text) => text.bytes().all(|byte| {
+            matches!(
+                byte,
+                b' ' | b'(' | b')' | b'%' | b',' | b'.' | b':' | b'/' | b'+' | b'-'
+            )
+        }),
+    }
+}
 
 impl Overlay for MetricOverlay {
     fn update_data(&mut self, data: OverlayData) -> bool {
@@ -739,7 +784,6 @@ impl Overlay for MetricOverlay {
     fn update_config(&mut self, config: OverlayConfigUpdate) {
         if let OverlayConfigUpdate::Metric(
             appearance,
-            alpha,
             show_empty,
             stack_bottom,
             scale,
@@ -754,7 +798,6 @@ impl Overlay for MetricOverlay {
         {
             self.use_class_color = appearance.use_class_color;
             self.set_appearance(appearance);
-            self.set_background_alpha(alpha);
             self.set_show_empty_bars(show_empty);
             self.set_stack_from_bottom(stack_bottom);
             self.set_scaling_factor(scale);
@@ -772,15 +815,34 @@ impl Overlay for MetricOverlay {
         MetricOverlay::render(self);
     }
 
-    fn poll_events(&mut self) -> bool {
-        self.frame.poll_events()
-    }
-
     fn frame(&self) -> &OverlayFrame {
         &self.frame
     }
 
     fn frame_mut(&mut self) -> &mut OverlayFrame {
         &mut self.frame
+    }
+}
+
+#[cfg(test)]
+mod stream_template_tests {
+    use super::*;
+
+    #[test]
+    fn stream_templates_keep_metrics_and_preset_punctuation_without_literal_names() {
+        let mut template = MetricTemplate::parse("{total} | Test Vanguard {rate} ({pct})");
+        template.right.retain(is_stream_metric_segment);
+        let text = metric_template::render(&template.right, |_| "123".to_string());
+        assert_eq!(text, "123 (123)");
+        for (preset, _) in metric_template::PRESETS {
+            let template = MetricTemplate::parse(preset);
+            assert!(
+                template
+                    .center
+                    .iter()
+                    .chain(&template.right)
+                    .all(is_stream_metric_segment)
+            );
+        }
     }
 }

@@ -2,7 +2,7 @@
 
 use dioxus::prelude::*;
 
-use super::toast::{use_toast, ToastSeverity};
+use super::toast::{ToastSeverity, use_toast};
 use crate::api;
 
 /// Type of upload being performed
@@ -59,7 +59,7 @@ impl ParselyUploadManager {
         let no_guild = *self.no_guild_default.read();
         *self.request.write() = Some(ParselyUploadRequest {
             upload_type: ParselyUploadType::File { path, filename },
-            visibility: 1, // Default to Public
+            visibility: 0, // Default to Private
             notes: String::new(),
             guild_log: false,
             guild: None,
@@ -87,7 +87,7 @@ impl ParselyUploadManager {
                 end_line,
                 area_entered_line,
             },
-            visibility: 1, // Default to Public
+            visibility: 0, // Default to Private
             notes: String::new(),
             guild_log: false,
             guild: None,
@@ -145,7 +145,8 @@ pub fn ParselyUploadModal(
     let active_guild: Option<String> = if req.no_guild {
         None
     } else {
-        req.guild.clone()
+        req.guild
+            .clone()
             .or_else(|| selected_guild.read().clone().filter(|g| guilds.iter().any(|x| x == g)))
             .or_else(|| guilds.first().cloned())
     };
@@ -172,7 +173,8 @@ pub fn ParselyUploadModal(
                     button {
                         class: "btn btn-close",
                         onclick: move |_| manager.close(),
-                        "X"
+                        title: "Close",
+                        i { class: "fa-solid fa-xmark" }
                     }
                 }
 
@@ -193,7 +195,9 @@ pub fn ParselyUploadModal(
                         disabled: is_uploading(),
                         value: "{req.notes}",
                         oninput: move |e| {
-                            manager.request.write().as_mut().unwrap().notes = e.value();
+                            if let Some(req) = manager.request.write().as_mut() {
+                                req.notes = e.value();
+                            }
                         }
                     }
 
@@ -209,7 +213,9 @@ pub fn ParselyUploadModal(
                                     checked: req.visibility == 1,
                                     disabled: is_uploading(),
                                     onchange: move |_| {
-                                        manager.request.write().as_mut().unwrap().visibility = 1;
+                                        if let Some(req) = manager.request.write().as_mut() {
+                                            req.visibility = 1;
+                                        }
                                     }
                                 }
                                 " Public"
@@ -222,7 +228,9 @@ pub fn ParselyUploadModal(
                                     checked: req.visibility == 2,
                                     disabled: is_uploading(),
                                     onchange: move |_| {
-                                        manager.request.write().as_mut().unwrap().visibility = 2;
+                                        if let Some(req) = manager.request.write().as_mut() {
+                                            req.visibility = 2;
+                                        }
                                     }
                                 }
                                 " Guild only"
@@ -235,7 +243,9 @@ pub fn ParselyUploadModal(
                                     checked: req.visibility == 0,
                                     disabled: is_uploading(),
                                     onchange: move |_| {
-                                        manager.request.write().as_mut().unwrap().visibility = 0;
+                                        if let Some(req) = manager.request.write().as_mut() {
+                                            req.visibility = 0;
+                                        }
                                     }
                                 }
                                 " Private"
@@ -255,7 +265,7 @@ pub fn ParselyUploadModal(
                                 onchange: move |e| {
                                     let val = e.value();
                                     let mut req = manager.request.write();
-                                    let req = req.as_mut().unwrap();
+                                    let Some(req) = req.as_mut() else { return };
                                     if val.is_empty() {
                                         // "None" sentinel — opt out of guild attribution.
                                         req.no_guild = true;
@@ -299,7 +309,9 @@ pub fn ParselyUploadModal(
                                         checked: req.guild_log,
                                         disabled: is_uploading() || !guild_log_enabled,
                                         onchange: move |e| {
-                                            manager.request.write().as_mut().unwrap().guild_log = e.checked();
+                                            if let Some(req) = manager.request.write().as_mut() {
+                                                req.guild_log = e.checked();
+                                            }
                                         }
                                     }
                                     " Tag all participants as guild members"
@@ -325,7 +337,7 @@ pub fn ParselyUploadModal(
                         class: "btn btn-primary",
                         disabled: is_uploading(),
                         onclick: move |_| {
-                            let upload_req = manager.request.read().clone().unwrap();
+                            let Some(upload_req) = manager.request.read().clone() else { return };
                             let visibility = upload_req.visibility;
                             let no_guild = upload_req.no_guild;
                             // guild_log only makes sense with a guild attribution.
@@ -390,20 +402,17 @@ pub fn ParselyUploadModal(
                                         ).await;
 
                                         // If successful, persist the link
-                                        if let Ok(ref r) = resp {
-                                            if r.success {
-                                                if let Some(ref link) = r.link {
+                                        if let Ok(ref r) = resp
+                                            && r.success
+                                                && let Some(ref link) = r.link {
                                                     let _ = api::set_encounter_parsely_link(enc_id, link, visibility).await;
 
                                                     // Emit event to refresh encounter list
-                                                    if let Some(window) = web_sys::window() {
-                                                        if let Ok(event) = web_sys::CustomEvent::new("parsely-upload-success") {
+                                                    if let Some(window) = web_sys::window()
+                                                        && let Ok(event) = web_sys::CustomEvent::new("parsely-upload-success") {
                                                             let _ = window.dispatch_event(&event);
                                                         }
-                                                    }
                                                 }
-                                            }
-                                        }
 
                                         resp
                                     }
@@ -415,8 +424,8 @@ pub fn ParselyUploadModal(
                                 // Emit event with upload result for UI updates (file uploads only)
                                 // Individual encounter uploads have their own state management via
                                 // parsely_link field and parsely-upload-success event
-                                if is_file_upload {
-                                    if let Some(window) = web_sys::window() {
+                                if is_file_upload
+                                    && let Some(window) = web_sys::window() {
                                         let global = js_sys::global();
                                         match &result {
                                             Ok(resp) if resp.success => {
@@ -439,7 +448,6 @@ pub fn ParselyUploadModal(
                                             let _ = window.dispatch_event(&event);
                                         }
                                     }
-                                }
 
                                 match result {
                                     Ok(resp) if resp.success => {

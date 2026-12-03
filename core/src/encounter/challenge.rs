@@ -4,13 +4,15 @@
 //! unlike BossEncounterState which resets on combat end.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
+use crate::EntityFilter;
 use crate::dsl::{
-    ChallengeCondition, ChallengeContext, ChallengeDefinition, ChallengeMetric, EntityDefinition,
-    EntityInfo,
+    ChallengeCondition, ChallengeContext, ChallengeDefinition, ChallengeMetric, EntityDefinition, EntityInfo,
 };
 use crate::game_data::Difficulty;
-use crate::EntityFilter;
+
+use super::ChallengeOccurrence;
 use baras_types::ChallengeColumns;
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -51,6 +53,12 @@ pub struct ChallengeValue {
     /// When the non-phase conditions last became active (for live tracking)
     pub condition_active_start: Option<chrono::NaiveDateTime>,
 
+    /// Track each window separately (copied from the definition)
+    pub per_occurrence: bool,
+
+    /// One entry per window, in order; empty unless `per_occurrence`
+    pub occurrences: Vec<ChallengeOccurrence>,
+
     // ─────────────────────────────────────────────────────────────────────────
     // Display Settings (copied from ChallengeDefinition)
     // ─────────────────────────────────────────────────────────────────────────
@@ -86,8 +94,9 @@ pub struct ChallengeTracker {
     /// Entity roster for name → NPC ID resolution
     entities: Vec<EntityDefinition>,
 
-    /// Boss NPC IDs for entity matching
-    boss_npc_ids: Vec<i64>,
+    /// Boss NPC IDs for entity matching (shared so a `ChallengeContext` can
+    /// hold them while the tracker is mutably borrowed)
+    boss_npc_ids: Arc<[i64]>,
 
     /// Whether tracking is active
     active: bool,
@@ -100,6 +109,13 @@ pub struct ChallengeTracker {
 
     /// Total encounter duration in seconds (for DPS calculations)
     total_duration_secs: f32,
+
+    /// When the tracker was finalized and the phase running at that moment.
+    /// Trailing hits on the dead boss extend both durations from here.
+    finalized_at: Option<(chrono::NaiveDateTime, Option<String>)>,
+
+    /// The killed boss's Death line arrived (combat already ended at 0 HP)
+    boss_death_logged: bool,
 
     /// Pending max stacks per EffectStacks challenge window: challenge_id → (entity_id → max_charges)
     /// Flushed to value on REMOVEEFFECT or encounter end.
@@ -129,18 +145,18 @@ impl ChallengeTracker {
             .into_iter()
             .filter(|c| {
                 c.difficulties.is_empty()
-                    || current_difficulty.map_or(true, |d| {
-                        c.difficulties.iter().any(|key| d.matches_config_key(key))
-                    })
+                    || current_difficulty.is_none_or(|d| c.difficulties.iter().any(|key| d.matches_config_key(key)))
             })
             .collect();
         self.definitions = challenges;
         self.entities = entities;
-        self.boss_npc_ids = boss_npc_ids;
+        self.boss_npc_ids = boss_npc_ids.into();
         self.values.clear();
         self.phase_durations.clear();
         self.current_phase_start = None;
         self.total_duration_secs = 0.0;
+        self.finalized_at = None;
+        self.boss_death_logged = false;
         self.pending_stacks.clear();
         self.active = true;
 
@@ -170,6 +186,8 @@ impl ChallengeTracker {
                     enabled: def.enabled,
                     color: def.color,
                     columns: def.columns,
+                    per_occurrence: def.per_occurrence,
+                    occurrences: Vec::new(),
                 },
             );
         }
@@ -179,6 +197,7 @@ impl ChallengeTracker {
     pub fn stop(&mut self, timestamp: chrono::NaiveDateTime) -> Vec<ChallengeValue> {
         self.end_current_phase(timestamp);
         self.flush_all_pending_stacks();
+        self.close_all_occurrences(timestamp);
         self.active = false;
         self.values.values().cloned().collect()
     }
@@ -187,10 +206,12 @@ impl ChallengeTracker {
     pub fn reset(&mut self) {
         self.definitions.clear();
         self.values.clear();
-        self.boss_npc_ids.clear();
+        self.boss_npc_ids = Arc::default();
         self.phase_durations.clear();
         self.current_phase_start = None;
         self.total_duration_secs = 0.0;
+        self.finalized_at = None;
+        self.boss_death_logged = false;
         self.pending_stacks.clear();
         self.active = false;
     }
@@ -200,14 +221,27 @@ impl ChallengeTracker {
         self.end_current_phase(timestamp);
         self.current_phase_start = Some((phase_id.to_string(), timestamp));
 
-        // Activate challenges that have this phase in their conditions (first time only)
+        // Activate challenges that have this phase in their conditions (first
+        // time only); per-occurrence windows open on a listed phase and close on
+        // any other (a handoff between two listed phases stays one window).
+        // No window opens after the kill.
+        let can_open = self.finalized_at.is_none();
         for def in &self.definitions {
-            if let Some(phase_ids) = def.phase_ids()
-                && phase_ids.iter().any(|p| p == phase_id)
-                && let Some(val) = self.values.get_mut(&def.id)
-                && val.activated_time.is_none()
-            {
-                val.activated_time = Some(timestamp);
+            let Some(phase_ids) = def.phase_ids() else {
+                continue;
+            };
+            let Some(val) = self.values.get_mut(&def.id) else {
+                continue;
+            };
+            if phase_ids.iter().any(|p| p == phase_id) {
+                if val.activated_time.is_none() {
+                    val.activated_time = Some(timestamp);
+                }
+                if can_open {
+                    val.open_occurrence(timestamp);
+                }
+            } else {
+                val.close_occurrence(timestamp);
             }
         }
     }
@@ -218,6 +252,12 @@ impl ChallengeTracker {
             let duration = timestamp.signed_duration_since(start_time);
             let duration_secs = duration.num_milliseconds() as f32 / 1000.0;
             *self.phase_durations.entry(phase_id).or_insert(0.0) += duration_secs;
+        }
+    }
+
+    fn close_all_occurrences(&mut self, timestamp: chrono::NaiveDateTime) {
+        for val in self.values.values_mut() {
+            val.close_occurrence(timestamp);
         }
     }
 
@@ -238,9 +278,59 @@ impl ChallengeTracker {
 
     /// Finalize the tracker on combat end
     pub fn finalize(&mut self, timestamp: chrono::NaiveDateTime, duration_secs: f32) {
+        let phase = self.current_phase_start.as_ref().map(|(id, _)| id.clone());
         self.end_current_phase(timestamp);
         self.flush_all_pending_stacks();
+        self.close_all_occurrences(timestamp);
+        // A counter/HP window still open at the kill counts up to it; the
+        // start moves to the kill so trailing hits extend it from there
+        for val in self.values.values_mut() {
+            if let Some(start) = val.condition_active_start.replace(timestamp) {
+                val.condition_active_secs += secs_between(start, timestamp);
+            } else {
+                val.condition_active_start = None;
+            }
+        }
         self.total_duration_secs = duration_secs;
+        self.finalized_at = Some((timestamp, phase));
+    }
+
+    pub fn is_boss_death_logged(&self) -> bool {
+        self.boss_death_logged
+    }
+
+    pub fn set_boss_death_logged(&mut self) {
+        self.boss_death_logged = true;
+    }
+
+    /// Extend the finalized durations to a trailing hit on the dead boss
+    pub fn extend_finalized(&mut self, timestamp: chrono::NaiveDateTime) {
+        let Some((end, phase)) = &mut self.finalized_at else {
+            return;
+        };
+        let delta = timestamp.signed_duration_since(*end).num_milliseconds() as f32 / 1000.0;
+        if delta <= 0.0 {
+            return;
+        }
+        let old_end = *end;
+        *end = timestamp;
+        self.total_duration_secs += delta;
+        // Windows still open at the kill stretch to the trailing hit too
+        for val in self.values.values_mut() {
+            if let Some(start) = val.condition_active_start.replace(timestamp) {
+                val.condition_active_secs += secs_between(start, timestamp);
+            } else {
+                val.condition_active_start = None;
+            }
+            if let Some(o) = val.occurrences.last_mut()
+                && o.end == Some(old_end)
+            {
+                o.end = Some(timestamp);
+            }
+        }
+        if let Some(phase) = phase {
+            *self.phase_durations.entry(phase.clone()).or_insert(0.0) += delta;
+        }
     }
 
     /// Get total encounter duration
@@ -266,10 +356,7 @@ impl ChallengeTracker {
 
         if let Some(phase_ids) = phase_ids {
             // Sum accumulated durations for all matching phases
-            let mut total: f32 = phase_ids
-                .iter()
-                .filter_map(|pid| self.phase_durations.get(pid))
-                .sum();
+            let mut total: f32 = phase_ids.iter().filter_map(|pid| self.phase_durations.get(pid)).sum();
 
             // Add elapsed time if a matching phase is currently running
             if let Some((ref current_id, start_time)) = self.current_phase_start
@@ -282,7 +369,7 @@ impl ChallengeTracker {
             total
         } else {
             let def = self.definitions.iter().find(|d| d.id == val.id);
-            if def.is_some_and(|d| has_scoping_condition(d)) {
+            if def.is_some_and(has_scoping_condition) {
                 // Condition-scoped challenge: use accumulated + current active span
                 let mut total = val.condition_active_secs;
                 if let Some(start) = val.condition_active_start {
@@ -335,6 +422,8 @@ impl ChallengeTracker {
                     enabled: val.enabled,
                     color: val.color,
                     columns: val.columns,
+                    per_occurrence: val.per_occurrence,
+                    occurrences: val.occurrences.clone(),
                 }
             })
             .collect()
@@ -363,6 +452,8 @@ impl ChallengeTracker {
                     enabled: val.enabled,
                     color: val.color,
                     columns: val.columns,
+                    per_occurrence: val.per_occurrence,
+                    occurrences: val.occurrences.clone(),
                 }
             })
             .collect()
@@ -377,13 +468,9 @@ impl ChallengeTracker {
         let phase_ids = def.and_then(|d| d.phase_ids());
 
         if let Some(phase_ids) = phase_ids {
-            let total: f32 = phase_ids
-                .iter()
-                .filter_map(|pid| self.phase_durations.get(pid))
-                .sum();
+            let total: f32 = phase_ids.iter().filter_map(|pid| self.phase_durations.get(pid)).sum();
             total.max(1.0)
-        } else if val.condition_active_secs > 0.0 && def.is_some_and(|d| has_scoping_condition(d))
-        {
+        } else if val.condition_active_secs > 0.0 && def.is_some_and(has_scoping_condition) {
             // Use condition-scoped duration for BossHpRange/Counter challenges
             val.condition_active_secs.max(1.0)
         } else {
@@ -393,11 +480,8 @@ impl ChallengeTracker {
 
     /// Update condition-active duration tracking for non-phase scoping conditions.
     /// Called after each event to track when BossHpRange/Counter conditions are met.
-    pub fn update_condition_tracking(
-        &mut self,
-        ctx: &ChallengeContext,
-        timestamp: chrono::NaiveDateTime,
-    ) {
+    pub fn update_condition_tracking(&mut self, ctx: &ChallengeContext, timestamp: chrono::NaiveDateTime) {
+        let can_open = self.finalized_at.is_none();
         for def in &self.definitions {
             if def.has_phase_condition() || !has_scoping_condition(def) {
                 continue;
@@ -417,14 +501,17 @@ impl ChallengeTracker {
 
             if conditions_met {
                 // Start tracking if not already active
-                if val.condition_active_start.is_none() {
+                if val.condition_active_start.is_none() && can_open {
                     val.condition_active_start = Some(timestamp);
                 }
+                if can_open {
+                    val.open_occurrence(timestamp);
+                }
             } else if let Some(start) = val.condition_active_start.take() {
+                val.close_occurrence(timestamp);
                 // Accumulate the elapsed active time
                 let elapsed = timestamp.signed_duration_since(start);
-                val.condition_active_secs +=
-                    (elapsed.num_milliseconds() as f32 / 1000.0).max(0.0);
+                val.condition_active_secs += (elapsed.num_milliseconds() as f32 / 1000.0).max(0.0);
             }
         }
     }
@@ -440,8 +527,8 @@ impl ChallengeTracker {
     }
 
     /// Get the boss NPC IDs for context building
-    pub fn boss_npc_ids(&self) -> &[i64] {
-        &self.boss_npc_ids
+    pub fn boss_npc_ids(&self) -> Arc<[i64]> {
+        Arc::clone(&self.boss_npc_ids)
     }
 
     /// Process a damage event
@@ -473,14 +560,8 @@ impl ChallengeTracker {
                 continue;
             }
 
-            if def.matches(
-                ctx,
-                &self.entities,
-                Some(source),
-                Some(target),
-                Some(ability_id),
-                None,
-            ) && let Some(val) = self.values.get_mut(&def.id)
+            if def.matches(ctx, &self.entities, Some(source), Some(target), Some(ability_id), None)
+                && let Some(val) = self.values.get_mut(&def.id)
             {
                 let entity = if track_source { source } else { target };
                 // Only count player contributions (not companions/NPCs)
@@ -489,9 +570,7 @@ impl ChallengeTracker {
                     if val.first_event_time.is_none() {
                         val.first_event_time = Some(timestamp);
                     }
-                    val.value += value;
-                    val.event_count += 1;
-                    *val.by_player.entry(entity.entity_id).or_insert(0) += value;
+                    val.credit(entity.entity_id, value, Some(timestamp), self.finalized_at.is_none());
                     updated.push(def.id.clone());
                 }
             }
@@ -529,14 +608,8 @@ impl ChallengeTracker {
                 continue;
             }
 
-            if def.matches(
-                ctx,
-                &self.entities,
-                Some(source),
-                Some(target),
-                Some(ability_id),
-                None,
-            ) && let Some(val) = self.values.get_mut(&def.id)
+            if def.matches(ctx, &self.entities, Some(source), Some(target), Some(ability_id), None)
+                && let Some(val) = self.values.get_mut(&def.id)
             {
                 let entity = if track_source { source } else { target };
                 // Only count player contributions (not companions/NPCs)
@@ -544,9 +617,7 @@ impl ChallengeTracker {
                     if val.first_event_time.is_none() {
                         val.first_event_time = Some(timestamp);
                     }
-                    val.value += value;
-                    val.event_count += 1;
-                    *val.by_player.entry(entity.entity_id).or_insert(0) += value;
+                    val.credit(entity.entity_id, value, Some(timestamp), self.finalized_at.is_none());
                     updated.push(def.id.clone());
                 }
             }
@@ -581,9 +652,7 @@ impl ChallengeTracker {
                 if val.first_event_time.is_none() {
                     val.first_event_time = Some(timestamp);
                 }
-                val.value += 1;
-                val.event_count += 1;
-                *val.by_player.entry(source.entity_id).or_insert(0) += 1;
+                val.credit(source.entity_id, 1, Some(timestamp), self.finalized_at.is_none());
                 updated.push(def.id.clone());
             }
         }
@@ -611,14 +680,8 @@ impl ChallengeTracker {
                 continue;
             }
 
-            if def.matches(
-                ctx,
-                &self.entities,
-                Some(source),
-                Some(target),
-                Some(ability_id),
-                None,
-            ) && let Some(val) = self.values.get_mut(&def.id)
+            if def.matches(ctx, &self.entities, Some(source), Some(target), Some(ability_id), None)
+                && let Some(val) = self.values.get_mut(&def.id)
             {
                 // Determine tracking entity: if challenge tracks by target (player), use target;
                 // otherwise use source (default behavior)
@@ -631,9 +694,7 @@ impl ChallengeTracker {
                     if val.first_event_time.is_none() {
                         val.first_event_time = Some(timestamp);
                     }
-                    val.value += 1;
-                    val.event_count += 1;
-                    *val.by_player.entry(entity.entity_id).or_insert(0) += 1;
+                    val.credit(entity.entity_id, 1, Some(timestamp), self.finalized_at.is_none());
                     updated.push(def.id.clone());
                 }
             }
@@ -660,21 +721,11 @@ impl ChallengeTracker {
         let mut updated = Vec::new();
 
         for def in &self.definitions {
-            if !matches!(
-                def.metric,
-                ChallengeMetric::EffectCount | ChallengeMetric::EffectStacks
-            ) {
+            if !matches!(def.metric, ChallengeMetric::EffectCount | ChallengeMetric::EffectStacks) {
                 continue;
             }
 
-            if def.matches(
-                ctx,
-                &self.entities,
-                Some(source),
-                Some(target),
-                None,
-                Some(effect_id),
-            ) {
+            if def.matches(ctx, &self.entities, Some(source), Some(target), None, Some(effect_id)) {
                 // Determine tracking entity: if challenge tracks by target (player), use target;
                 // otherwise use source (default behavior)
                 let entity = if target.is_player && has_player_target_condition(&def.conditions) {
@@ -692,18 +743,13 @@ impl ChallengeTracker {
                             if val.first_event_time.is_none() {
                                 val.first_event_time = Some(timestamp);
                             }
-                            val.value += 1;
-                            val.event_count += 1;
-                            *val.by_player.entry(entity.entity_id).or_insert(0) += 1;
+                            val.credit(entity.entity_id, 1, Some(timestamp), self.finalized_at.is_none());
                             updated.push(def.id.clone());
                         }
                     }
                     ChallengeMetric::EffectStacks => {
                         let stacks = if is_modify { charges } else { charges.max(1) };
-                        let pending = self
-                            .pending_stacks
-                            .entry(def.id.clone())
-                            .or_default();
+                        let pending = self.pending_stacks.entry(def.id.clone()).or_default();
 
                         if is_modify {
                             // Update max for existing window
@@ -711,13 +757,15 @@ impl ChallengeTracker {
                             *current = (*current).max(stacks);
                         } else {
                             // New application — flush any existing window first
-                            if let Some(prev_max) = pending.remove(&entity.entity_id) {
-                                if let Some(val) = self.values.get_mut(&def.id) {
-                                    val.value += prev_max as i64;
-                                    val.event_count += 1;
-                                    *val.by_player.entry(entity.entity_id).or_insert(0) +=
-                                        prev_max as i64;
-                                }
+                            if let Some(prev_max) = pending.remove(&entity.entity_id)
+                                && let Some(val) = self.values.get_mut(&def.id)
+                            {
+                                val.credit(
+                                    entity.entity_id,
+                                    prev_max as i64,
+                                    Some(timestamp),
+                                    self.finalized_at.is_none(),
+                                );
                             }
                             pending.insert(entity.entity_id, stacks);
                         }
@@ -757,14 +805,7 @@ impl ChallengeTracker {
                 continue;
             }
 
-            if def.matches(
-                ctx,
-                &self.entities,
-                Some(source),
-                Some(target),
-                None,
-                Some(effect_id),
-            ) {
+            if def.matches(ctx, &self.entities, Some(source), Some(target), None, Some(effect_id)) {
                 let entity = if target.is_player && has_player_target_condition(&def.conditions) {
                     target
                 } else {
@@ -779,9 +820,12 @@ impl ChallengeTracker {
                     && let Some(max_stacks) = pending.remove(&entity.entity_id)
                     && let Some(val) = self.values.get_mut(&def.id)
                 {
-                    val.value += max_stacks as i64;
-                    val.event_count += 1;
-                    *val.by_player.entry(entity.entity_id).or_insert(0) += max_stacks as i64;
+                    val.credit(
+                        entity.entity_id,
+                        max_stacks as i64,
+                        Some(timestamp),
+                        self.finalized_at.is_none(),
+                    );
                     if val.first_event_time.is_none() {
                         val.first_event_time = Some(timestamp);
                     }
@@ -798,9 +842,7 @@ impl ChallengeTracker {
         for (challenge_id, entity_map) in self.pending_stacks.drain() {
             if let Some(val) = self.values.get_mut(&challenge_id) {
                 for (entity_id, max_stacks) in entity_map {
-                    val.value += max_stacks as i64;
-                    val.event_count += 1;
-                    *val.by_player.entry(entity_id).or_insert(0) += max_stacks as i64;
+                    val.credit(entity_id, max_stacks as i64, None, false);
                 }
             }
         }
@@ -809,6 +851,10 @@ impl ChallengeTracker {
 
 /// Check if a challenge definition has non-phase scoping conditions (BossHpRange, Counter)
 /// that should affect duration calculation.
+fn secs_between(start: chrono::NaiveDateTime, end: chrono::NaiveDateTime) -> f32 {
+    (end.signed_duration_since(start).num_milliseconds() as f32 / 1000.0).max(0.0)
+}
+
 fn has_scoping_condition(def: &ChallengeDefinition) -> bool {
     def.conditions.iter().any(|c| {
         matches!(
@@ -821,13 +867,15 @@ fn has_scoping_condition(def: &ChallengeDefinition) -> bool {
 /// Check if a challenge has a Target condition that matches players.
 /// Used to determine whether to track count metrics by target (received) vs source (used).
 fn has_player_target_condition(conditions: &[ChallengeCondition]) -> bool {
-    conditions.iter().any(|c| matches!(c,
-        ChallengeCondition::Target { matcher }
-            if matches!(matcher,
-                EntityFilter::AnyPlayer
-                | EntityFilter::LocalPlayer
-                | EntityFilter::OtherPlayers
-                | EntityFilter::AnyPlayerOrCompanion
-            )
-    ))
+    conditions.iter().any(|c| {
+        matches!(c,
+            ChallengeCondition::Target { matcher }
+                if matches!(matcher,
+                    EntityFilter::AnyPlayer
+                    | EntityFilter::LocalPlayer
+                    | EntityFilter::OtherPlayers
+                    | EntityFilter::AnyPlayerOrCompanion
+                )
+        )
+    })
 }

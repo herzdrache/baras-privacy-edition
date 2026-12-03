@@ -13,10 +13,14 @@ area_type = "operation"
 
 [[boss]]
 id = "zorn_toth"
+parsely_slug = "toth-and-zorn"
 name = "Zorn & Toth"
 difficulties = ["story", "veteran", "master"]
-has_victory_trigger = true
+hold_combat_until_victory = true
 victory_trigger = { type = "entity_death", selector = ["Handler Murdok"] }
+map_pages = [
+    "explosive_conflict__map_denova_beach.webp",
+]
 
 [[boss.entities]]
 name = "Handler Murdok"
@@ -598,8 +602,12 @@ difficulties = ["veteran", "master"]
 
 [[boss]]
 id = "firebrand_stormcaller"
+parsely_slug = "firebrand-and-stormcaller"
 name = "Firebrand & Stormcaller"
 difficulties = ["story", "veteran", "master"]
+map_pages = [
+    "explosive_conflict__map_denova_forest.webp",
+]
 
 [[boss.entities]]
 name = "Firebrand"
@@ -773,6 +781,7 @@ type = "combat_start"
 id = "fs_shield_dps"
 name = "Shield DPS"
 metric = "damage"
+personal_best = false
 color = [100, 210, 237, 255]
 columns = "total_only"
 
@@ -984,8 +993,12 @@ cancel_trigger = { type = "phase_entered", phase_id = "fs_shield" }
 
 [[boss]]
 id = "colonel_vorgath"
+parsely_slug = "colonel-vorgath"
 name = "Colonel Vorgath"
 difficulties = ["story", "veteran", "master"]
+map_pages = [
+    "explosive_conflict__map_denova_battlefield.webp",
+]
 
 [[boss.entities]]
 name = "Colonel Vorgath"
@@ -1013,6 +1026,7 @@ name = "Imperial Demolitions Probe"
 ids = [2854160387014656, 2854156092047360, 2783478110224384, 2854151797080064]
 triggers_encounter = true
 is_boss = false
+show_on_hp_overlay = true
 
 [[boss.phases]]
 id = "cv_main"
@@ -1138,7 +1152,7 @@ columns = "total_only"
 
 [[boss.challenges.conditions]]
 type = "ability"
-ability_ids = [2853022220681216, 2853043695517696]
+ability_ids = [2853022220681216, 2853043695517696, 2787120242491392, 2853670760742912, 2853885509107712, 2853915573878784]
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Boss 4: Warlord Kephess
@@ -1146,9 +1160,13 @@ ability_ids = [2853022220681216, 2853043695517696]
 
 [[boss]]
 id = "warlord_kephess"
+parsely_slug = "warlord-kephess"
 name = "Warlord Kephess"
 difficulties = ["story", "veteran", "master"]
 is_final_boss = true
+map_pages = [
+    "explosive_conflict__map_denova_battlefield.webp",
+]
 
 [[boss.entities]]
 name = "Warlord Kephess"
@@ -1188,16 +1206,26 @@ id = "wk_droids"
 name = "Siege Droids"
 trigger = { type = "combat_start" }
 
+# The Walker's "Damaged" from the Baradium Explosive Pack, one ID per
+# difficulty. Logged for everyone, unlike the Walker's own War Machine buff.
 [[boss.phases]]
 id = "walker_burn"
 name = "Walker Burn"
-trigger = { type = "effect_removed", effects = [2815376832331776] }
+trigger = { type = "effect_applied", effects = [
+  2794005075067141,
+  2877026792898822,
+  2877142757015814,
+  2877263016100102,
+] }
 end_trigger = { type = "any_of", conditions = [
   { type = "entity_death", selector = [
     "Warstrider Battlewalker",
   ] },
-  { type = "effect_applied", effects = [
-    2815376832331776,
+  { type = "effect_removed", effects = [
+    2794005075067141,
+    2877026792898822,
+    2877142757015814,
+    2877263016100102,
   ] },
 ] }
 
@@ -1226,7 +1254,12 @@ conditions = [
   { type = "counter_compare", counter_id = "walker_burns", operator = "gte", value = 3 },
 ]
 trigger = { type = "phase_ended", phase_id = "walker_burn" }
-end_trigger = { type = "effect_removed", effects = [2815376832331776] }
+end_trigger = { type = "effect_applied", effects = [
+  2794005075067141,
+  2877026792898822,
+  2877142757015814,
+  2877263016100102,
+] }
 
 [[boss.phases]]
 id = "wk_kephess_burn"
@@ -1389,6 +1422,7 @@ selector = ["Warlord Kephess"]
 id = "wk_ch_walker_burn"
 name = "Walker Burn Damage"
 metric = "damage"
+per_occurrence = true
 
 [[boss.challenge.conditions]]
 type = "phase"

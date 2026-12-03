@@ -45,9 +45,7 @@ fn phase_color(phase_id: &str) -> String {
 /// A phase is selected when the range matches it exactly. A full range never
 /// counts, even if a single phase happens to span the entire fight.
 fn is_phase_selected(range: TimeRange, duration: f32, phase: &PhaseSegment) -> bool {
-    !range.is_full(duration)
-        && (range.start - phase.start_secs).abs() < 0.1
-        && (range.end - phase.end_secs).abs() < 0.1
+    !range.is_full(duration) && (range.start - phase.start_secs).abs() < 0.1 && (range.end - phase.end_secs).abs() < 0.1
 }
 
 #[derive(Props, Clone, PartialEq)]
@@ -58,6 +56,9 @@ pub struct PhaseTimelineProps {
     pub range: TimeRange,
     /// Callback when range changes
     pub on_range_change: EventHandler<TimeRange>,
+    /// Extra controls at the right end of the controls row
+    #[props(default)]
+    pub children: Element,
 }
 
 #[component]
@@ -84,15 +85,11 @@ pub fn PhaseTimelineFilter(props: PhaseTimelineProps) -> Element {
     // JS function refs for cleanup on unmount
     let mut move_fn: Signal<Option<js_sys::Function>> = use_signal(|| None);
     let mut up_fn: Signal<Option<js_sys::Function>> = use_signal(|| None);
+    // The listeners themselves, freed with this component
+    let mut listeners: Signal<Option<[Closure<dyn FnMut(web_sys::MouseEvent)>; 2]>> = use_signal(|| None);
 
     // Calculate percentage position for a time value
-    let time_to_pct = |t: f32| -> f32 {
-        if duration > 0.0 {
-            (t / duration) * 100.0
-        } else {
-            0.0
-        }
-    };
+    let time_to_pct = |t: f32| -> f32 { if duration > 0.0 { (t / duration) * 100.0 } else { 0.0 } };
 
     // Handle clicking on a phase segment or chip; clicking the selected phase clears it
     let select_phase = move |phase: &PhaseSegment| {
@@ -150,12 +147,18 @@ pub fn PhaseTimelineFilter(props: PhaseTimelineProps) -> Element {
             None => return,
         };
 
+        // The listeners are called by the browser, not by Dioxus: they run in this
+        // component's scope, where the signals they touch live
+        let runtime = dioxus::core::Runtime::current();
+        let scope = dioxus::core::current_scope_id();
+
         // Mousemove handler
+        let runtime_mv = runtime.clone();
         let drag_start_mv = drag_start;
         let mut committed_range_mv = committed_range;
         let dur_mv = current_duration;
-        let on_mousemove =
-            Closure::<dyn FnMut(web_sys::MouseEvent)>::new(move |e: web_sys::MouseEvent| {
+        let on_mousemove = Closure::<dyn FnMut(web_sys::MouseEvent)>::new(move |e: web_sys::MouseEvent| {
+            runtime_mv.in_scope(scope, || {
                 let Ok(drag_guard) = drag_start_mv.try_read() else {
                     return;
                 };
@@ -185,16 +188,17 @@ pub fn PhaseTimelineFilter(props: PhaseTimelineProps) -> Element {
                         .try_write()
                         .map(|mut w| *w = Some(TimeRange::new(start, end)));
                 }
-            });
+            })
+        });
 
         // Mouseup handler
         let mut drag_start_up = drag_start;
         let mut committed_range_up = committed_range;
         let mut was_dragged_up = was_dragged;
         let dur_up = current_duration;
-        let on_range_change = props.on_range_change.clone();
-        let on_mouseup =
-            Closure::<dyn FnMut(web_sys::MouseEvent)>::new(move |e: web_sys::MouseEvent| {
+        let on_range_change = props.on_range_change;
+        let on_mouseup = Closure::<dyn FnMut(web_sys::MouseEvent)>::new(move |e: web_sys::MouseEvent| {
+            runtime.in_scope(scope, || {
                 let Ok(drag_guard) = drag_start_up.try_read() else {
                     return;
                 };
@@ -234,9 +238,7 @@ pub fn PhaseTimelineFilter(props: PhaseTimelineProps) -> Element {
                         // Mark as dragged so phase/track onclick doesn't clobber
                         let _ = was_dragged_up.try_write().map(|mut w| *w = true);
                         let final_range = TimeRange::new(start, end);
-                        let _ = committed_range_up
-                            .try_write()
-                            .map(|mut w| *w = Some(final_range));
+                        let _ = committed_range_up.try_write().map(|mut w| *w = Some(final_range));
                         on_range_change.call(final_range);
                     } else {
                         let _ = committed_range_up.try_write().map(|mut w| *w = None);
@@ -245,7 +247,8 @@ pub fn PhaseTimelineFilter(props: PhaseTimelineProps) -> Element {
                 let _ = drag_start_up.try_write().map(|mut w| {
                     *w = None;
                 });
-            });
+            })
+        });
 
         // Register listeners and store function refs for cleanup
         let move_func = on_mousemove.as_ref().unchecked_ref::<js_sys::Function>().clone();
@@ -255,9 +258,8 @@ pub fn PhaseTimelineFilter(props: PhaseTimelineProps) -> Element {
         move_fn.set(Some(move_func));
         up_fn.set(Some(up_func));
 
-        // Only 2 closures total, not per-drag
-        on_mousemove.forget();
-        on_mouseup.forget();
+        // Only 2 closures total, not per-drag; kept alive for as long as they are registered
+        listeners.set(Some([on_mousemove, on_mouseup]));
     });
 
     // Remove document listeners on unmount
@@ -283,8 +285,14 @@ pub fn PhaseTimelineFilter(props: PhaseTimelineProps) -> Element {
     };
 
     // Display values for editable time inputs
-    let start_display = editing_start.read().clone().unwrap_or_else(|| format_time(display_range.start));
-    let end_display = editing_end.read().clone().unwrap_or_else(|| format_time(display_range.end));
+    let start_display = editing_start
+        .read()
+        .clone()
+        .unwrap_or_else(|| format_time(display_range.start));
+    let end_display = editing_end
+        .read()
+        .clone()
+        .unwrap_or_else(|| format_time(display_range.end));
 
     rsx! {
         div { class: "phase-timeline",
@@ -294,6 +302,7 @@ pub fn PhaseTimelineFilter(props: PhaseTimelineProps) -> Element {
                 div {
                     id: "phase-timeline-track",
                     class: "phase-timeline-track",
+                    title: "Drag to select a time range · click a phase to select it · click empty track to reset",
                     onmousedown: on_track_mousedown,
                     // Click on bare track (phase segments stop propagation) resets to full
                     onclick: move |_| {
@@ -362,15 +371,10 @@ pub fn PhaseTimelineFilter(props: PhaseTimelineProps) -> Element {
                 }
             }
 
-            // Time axis below the track (kept out of the track so labels never collide)
-            div { class: "phase-timeline-axis",
-                span { "0:00" }
-                span { "{format_time(duration / 2.0)}" }
-                span { "{format_time(duration)}" }
-            }
-
             // Controls row: range inputs + phase chips inline
             div { class: "phase-timeline-controls",
+                // Range and chips wrap among themselves; the extra controls keep their corner
+                div { class: "phase-timeline-controls-main",
                 // Range inputs
                 div { class: "phase-timeline-range",
                     input {
@@ -385,27 +389,25 @@ pub fn PhaseTimelineFilter(props: PhaseTimelineProps) -> Element {
                             editing_start.set(Some(e.value()));
                         },
                         onblur: move |_| {
-                            if let Some(ref text) = *editing_start.read() {
-                                if let Some(t) = parse_time(text) {
+                            if let Some(ref text) = *editing_start.read()
+                                && let Some(t) = parse_time(text) {
                                     let t = t.clamp(0.0, duration);
                                     if t < range.end {
                                         props.on_range_change.call(TimeRange::new(t, range.end));
                                     }
                                 }
-                            }
                             editing_start.set(None);
                         },
                         onkeydown: move |e: Event<KeyboardData>| {
                             match e.key() {
                                 Key::Enter => {
-                                    if let Some(ref text) = *editing_start.read() {
-                                        if let Some(t) = parse_time(text) {
+                                    if let Some(ref text) = *editing_start.read()
+                                        && let Some(t) = parse_time(text) {
                                             let t = t.clamp(0.0, duration);
                                             if t < range.end {
                                                 props.on_range_change.call(TimeRange::new(t, range.end));
                                             }
                                         }
-                                    }
                                     editing_start.set(None);
                                 }
                                 Key::Escape => editing_start.set(None),
@@ -444,27 +446,25 @@ pub fn PhaseTimelineFilter(props: PhaseTimelineProps) -> Element {
                             editing_end.set(Some(e.value()));
                         },
                         onblur: move |_| {
-                            if let Some(ref text) = *editing_end.read() {
-                                if let Some(t) = parse_time(text) {
+                            if let Some(ref text) = *editing_end.read()
+                                && let Some(t) = parse_time(text) {
                                     let t = t.clamp(0.0, duration);
                                     if t > range.start {
                                         props.on_range_change.call(TimeRange::new(range.start, t));
                                     }
                                 }
-                            }
                             editing_end.set(None);
                         },
                         onkeydown: move |e: Event<KeyboardData>| {
                             match e.key() {
                                 Key::Enter => {
-                                    if let Some(ref text) = *editing_end.read() {
-                                        if let Some(t) = parse_time(text) {
+                                    if let Some(ref text) = *editing_end.read()
+                                        && let Some(t) = parse_time(text) {
                                             let t = t.clamp(0.0, duration);
                                             if t > range.start {
                                                 props.on_range_change.call(TimeRange::new(range.start, t));
                                             }
                                         }
-                                    }
                                     editing_end.set(None);
                                 }
                                 Key::Escape => editing_end.set(None),
@@ -494,6 +494,7 @@ pub fn PhaseTimelineFilter(props: PhaseTimelineProps) -> Element {
                     if !range.is_full(duration) {
                         button {
                             class: "phase-timeline-reset",
+                            title: "Reset to the full fight",
                             onclick: reset_range,
                             "\u{2715}"
                         }
@@ -525,6 +526,10 @@ pub fn PhaseTimelineFilter(props: PhaseTimelineProps) -> Element {
                         }
                     }
                 }
+
+                }
+
+                {props.children}
             }
         }
     }

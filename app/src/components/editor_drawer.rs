@@ -10,7 +10,8 @@ use dioxus::prelude::*;
 
 /// Width (px) the user dragged the drawer to; None = the CSS default
 static DRAWER_WIDTH: GlobalSignal<Option<f64>> = Signal::global(|| None);
-static DRAWER_COLLAPSED: GlobalSignal<bool> = Signal::global(|| false);
+/// Folded until an item is opened, so a page first shows its list alone
+static DRAWER_COLLAPSED: GlobalSignal<bool> = Signal::global(|| true);
 
 const MIN_WIDTH: f64 = 360.0;
 
@@ -29,7 +30,9 @@ fn default_width() -> f64 {
 /// `style` for `.editor-layout`: the dragged width, which both the drawer and
 /// the push padding read
 pub fn layout_style() -> String {
-    DRAWER_WIDTH().map(|w| format!("--editor-drawer-w: {w:.0}px")).unwrap_or_default()
+    DRAWER_WIDTH()
+        .map(|w| format!("--editor-drawer-w: {w:.0}px"))
+        .unwrap_or_default()
 }
 
 /// Left-edge grip of a right-docked drawer: drag to resize, double-click for
@@ -106,7 +109,10 @@ impl DrawerGuard {
 
 /// Call once at the panel root, and render `DiscardPrompt` inside it
 pub fn provide_drawer_guard() -> DrawerGuard {
-    use_context_provider(|| DrawerGuard { dirty: Signal::new(false), pending: Signal::new(None) })
+    use_context_provider(|| DrawerGuard {
+        dirty: Signal::new(false),
+        pending: Signal::new(None),
+    })
 }
 
 pub fn use_drawer_guard() -> DrawerGuard {
@@ -155,6 +161,8 @@ pub fn EditorDrawer(
     let guard = use_drawer_guard();
     let mut flag = guard.dirty;
     use_effect(use_reactive!(|dirty| flag.set(dirty)));
+    // Opening an item unfolds the drawer
+    use_effect(|| *DRAWER_COLLAPSED.write() = false);
     // Unmounted with edits (boss or tab switch): nothing is left to guard
     // (try_: the panel owning the flag may already be gone)
     use_drop(move || {
@@ -179,18 +187,23 @@ pub fn EditorDrawer(
             }
             div { class: "editor-drawer-header",
                 CollapseButton {}
-                h3 { title: "{title}", onclick: move |_| if collapsed { *DRAWER_COLLAPSED.write() = false }, "{title}" }
-                if dirty {
-                    span { class: "unsaved-indicator", title: "Unsaved changes" }
-                }
-                span { class: "editor-drawer-actions",
-                    if !collapsed {
-                        {actions}
+                // The actions drop below the title when both do not fit
+                div { class: "editor-drawer-heading",
+                    h3 { title: "{title}", onclick: move |_| if collapsed { *DRAWER_COLLAPSED.write() = false }, "{title}" }
+                    if dirty {
+                        span { class: "unsaved-indicator", title: "Unsaved changes" }
                     }
-                    if on_close.is_some() {
-                        button { class: "btn btn-xs btn-ghost", title: "Close (Esc)", "data-esc-close": true, onclick: move |_| close(),
-                            i { class: "fa-solid fa-xmark" }
-                        }
+                    if !collapsed {
+                        span { class: "editor-drawer-actions", {actions} }
+                    }
+                }
+                if on_close.is_some() {
+                    button {
+                        class: "btn btn-xs btn-ghost editor-drawer-close",
+                        title: "Close (Esc)",
+                        "data-esc-close": true,
+                        onclick: move |_| close(),
+                        i { class: "fa-solid fa-xmark" }
                     }
                 }
             }

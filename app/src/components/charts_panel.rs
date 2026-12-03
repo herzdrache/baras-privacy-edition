@@ -8,12 +8,18 @@ use wasm_bindgen::prelude::*;
 
 use crate::api::{self, EffectChartData, EffectWindow, HpPoint, TimeRange, TimeSeriesPoint};
 use crate::components::ability_icon::AbilityIcon;
+use crate::components::ability_naming::{AbilityNamingPills, DEFENSIVE_ONLY, DefensivePill};
 use crate::components::echarts::{
     TOOLTIP_ROWS_JS, activate_brush, apply_brush_config, dispose_chart, get_chart, init_chart, next_animation_frame,
     register_brush_handler, set_chart_option,
 };
-use crate::utils::{css_var, css_var_or, js_set};
+use crate::components::mirror_names::{display_id, display_name};
+use crate::theme::ActiveTheme;
+use crate::utils::{css_var, js_set};
 use baras_types::formatting;
+
+/// Fill under a series line: its own colour, this opaque
+const AREA_OPACITY: f64 = 0.15;
 
 /// Sort column for the effects table.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -56,16 +62,12 @@ fn merge_effect_windows(mut windows: Vec<EffectWindow>) -> Vec<EffectWindow> {
 /// vertical lanes scaled to `y_scale` (burst max for rate charts, 100 for HP%).
 /// Returns an object with an (possibly empty) `data` array — an empty array
 /// clears any previous highlights when merged into an existing series.
-fn build_mark_area_object(
-    effect_windows: &[(i64, EffectWindow, &str)],
-    y_scale: f64,
-) -> js_sys::Object {
+fn build_mark_area_object(effect_windows: &[(i64, EffectWindow, &str)], y_scale: f64) -> js_sys::Object {
     let mark_area = js_sys::Object::new();
     let mark_data = js_sys::Array::new();
 
     let mut effect_order: Vec<i64> = Vec::new();
-    let mut grouped: std::collections::HashMap<i64, (Vec<EffectWindow>, &str)> =
-        std::collections::HashMap::new();
+    let mut grouped: std::collections::HashMap<i64, (Vec<EffectWindow>, &str)> = std::collections::HashMap::new();
     for (eid, window, win_color) in effect_windows.iter() {
         if !effect_order.contains(eid) {
             effect_order.push(*eid);
@@ -121,10 +123,36 @@ fn apply_effect_markareas(chart: &JsValue, effect_windows: &[(i64, EffectWindow,
 }
 
 /// Axis tooltip in the theme's colours (ECharts' default is a white box)
+/// Time x-axis over the plotted range, labelled M:SS without gridlines.
+/// Labels that would collide on a narrow chart are dropped.
+fn time_x_axis(min_secs: f64, max_secs: f64) -> js_sys::Object {
+    let x_axis = js_sys::Object::new();
+    js_set(&x_axis, "type", &JsValue::from_str("value"));
+    js_set(&x_axis, "min", &JsValue::from_f64(min_secs));
+    js_set(&x_axis, "max", &JsValue::from_f64(max_secs));
+    let axis_label = js_sys::Object::new();
+    js_set(&axis_label, "color", &JsValue::from_str(&css_var("--text-muted")));
+    js_set(&axis_label, "hideOverlap", &JsValue::TRUE);
+    let formatter = js_sys::Function::new_with_args(
+        "v",
+        "var m = Math.floor(v / 60); var s = Math.floor(v % 60); return m + ':' + (s < 10 ? '0' : '') + s;",
+    );
+    js_set(&axis_label, "formatter", &formatter);
+    js_set(&x_axis, "axisLabel", &axis_label);
+    let x_split = js_sys::Object::new();
+    js_set(&x_split, "show", &JsValue::FALSE);
+    js_set(&x_axis, "splitLine", &x_split);
+    x_axis
+}
+
 fn axis_tooltip() -> js_sys::Object {
     let tooltip = js_sys::Object::new();
     js_set(&tooltip, "trigger", &JsValue::from_str("axis"));
-    js_set(&tooltip, "backgroundColor", &JsValue::from_str(&css_var("--bg-elevated")));
+    js_set(
+        &tooltip,
+        "backgroundColor",
+        &JsValue::from_str(&css_var("--bg-elevated")),
+    );
     js_set(&tooltip, "borderColor", &JsValue::from_str(&css_var("--border-strong")));
     let text = js_sys::Object::new();
     js_set(&text, "color", &JsValue::from_str(&css_var("--text-primary")));
@@ -140,7 +168,9 @@ fn no_hover_emphasis(opt: &js_sys::Object) {
     let pointer = js_sys::Object::new();
     js_set(&pointer, "triggerEmphasis", &JsValue::FALSE);
     js_set(opt, "axisPointer", &pointer);
-    let Ok(series) = js_sys::Reflect::get(opt, &JsValue::from_str("series")) else { return };
+    let Ok(series) = js_sys::Reflect::get(opt, &JsValue::from_str("series")) else {
+        return;
+    };
     for s in js_sys::Array::from(&series).iter() {
         let emphasis = js_sys::Object::new();
         js_set(&emphasis, "disabled", &JsValue::TRUE);
@@ -156,7 +186,6 @@ fn build_time_series_option(
     title: &str,
     color: &str,
     secondary_color: Option<&str>,
-    fill_color: &str,
     effect_windows: &[(i64, EffectWindow, &str)], // (effect_id, window, color)
     y_axis_name: &str,
     animate: bool,
@@ -187,26 +216,7 @@ fn build_time_series_option(
     let min_time_secs = min_time_ms as f64 / 1000.0;
     let max_time_secs = max_time_ms as f64 / 1000.0;
 
-    // X-Axis (time in seconds) - format as M:SS
-    let x_axis = js_sys::Object::new();
-    js_set(&x_axis, "type", &JsValue::from_str("value"));
-    // Set explicit min/max to match data range (only draw x-axis for selected period)
-    js_set(&x_axis, "min", &JsValue::from_f64(min_time_secs));
-    js_set(&x_axis, "max", &JsValue::from_f64(max_time_secs));
-    let axis_label = js_sys::Object::new();
-    js_set(&axis_label, "color", &JsValue::from_str(&css_var("--text-muted")));
-    // Formatter function to display M:SS
-    let formatter = js_sys::Function::new_with_args(
-        "v",
-        "var m = Math.floor(v / 60); var s = Math.floor(v % 60); return m + ':' + (s < 10 ? '0' : '') + s;",
-    );
-    js_set(&axis_label, "formatter", &formatter);
-    js_set(&x_axis, "axisLabel", &axis_label);
-    // Hide gridlines
-    let x_split = js_sys::Object::new();
-    js_set(&x_split, "show", &JsValue::FALSE);
-    js_set(&x_axis, "splitLine", &x_split);
-    js_set(&obj, "xAxis", &x_axis);
+    js_set(&obj, "xAxis", &time_x_axis(min_time_secs, max_time_secs));
 
     // Dual Y-Axes: Left = raw damage, Right = rate (DPS/HPS)
     let y_axis_arr = js_sys::Array::new();
@@ -266,10 +276,7 @@ fn build_time_series_option(
     let num_buckets = ((max_time_ms - min_time_ms) / bucket_ms + 1) as usize;
 
     // Create sparse lookup from data
-    let sparse: std::collections::HashMap<i64, f64> = data
-        .iter()
-        .map(|p| (p.bucket_start_ms, p.total_value))
-        .collect();
+    let sparse: std::collections::HashMap<i64, f64> = data.iter().map(|p| (p.bucket_start_ms, p.total_value)).collect();
 
     // Generate dense time series with 0s for missing buckets
     let mut dense_data: Vec<(f64, f64)> = Vec::with_capacity(num_buckets);
@@ -313,7 +320,8 @@ fn build_time_series_option(
 
     // Area style with matching fill color (higher opacity)
     let area_style = js_sys::Object::new();
-    js_set(&area_style, "color", &JsValue::from_str(fill_color));
+    js_set(&area_style, "color", &JsValue::from_str(color));
+    js_set(&area_style, "opacity", &JsValue::from_f64(AREA_OPACITY));
     js_set(&series, "areaStyle", &area_style);
 
     // Data points from dense array
@@ -369,10 +377,8 @@ fn build_time_series_option(
     // Optional secondary series (e.g., EHPS alongside raw HPS)
     if let (Some(sec_data), Some(sec_color)) = (secondary_data, secondary_color) {
         // Build secondary sparse lookup
-        let sec_sparse: std::collections::HashMap<i64, f64> = sec_data
-            .iter()
-            .map(|p| (p.bucket_start_ms, p.total_value))
-            .collect();
+        let sec_sparse: std::collections::HashMap<i64, f64> =
+            sec_data.iter().map(|p| (p.bucket_start_ms, p.total_value)).collect();
 
         // Generate secondary average from the same time spine
         let mut sec_avg_data: Vec<(f64, f64)> = Vec::with_capacity(num_buckets);
@@ -464,23 +470,7 @@ fn build_hp_chart_option(
     let min_time_secs = min_time_ms as f64 / 1000.0;
     let max_time_secs = max_time_ms as f64 / 1000.0;
 
-    // X-Axis
-    let x_axis = js_sys::Object::new();
-    js_set(&x_axis, "type", &JsValue::from_str("value"));
-    js_set(&x_axis, "min", &JsValue::from_f64(min_time_secs));
-    js_set(&x_axis, "max", &JsValue::from_f64(max_time_secs));
-    let axis_label = js_sys::Object::new();
-    js_set(&axis_label, "color", &JsValue::from_str(&css_var("--text-muted")));
-    let formatter = js_sys::Function::new_with_args(
-        "v",
-        "var m = Math.floor(v / 60); var s = Math.floor(v % 60); return m + ':' + (s < 10 ? '0' : '') + s;",
-    );
-    js_set(&axis_label, "formatter", &formatter);
-    js_set(&x_axis, "axisLabel", &axis_label);
-    let x_split = js_sys::Object::new();
-    js_set(&x_split, "show", &JsValue::FALSE);
-    js_set(&x_axis, "splitLine", &x_split);
-    js_set(&obj, "xAxis", &x_axis);
+    js_set(&obj, "xAxis", &time_x_axis(min_time_secs, max_time_secs));
 
     // Dual Y-Axes: Left = HP% (0–100%), Right = EHT (auto-scaled)
     let y_axis_arr = js_sys::Array::new();
@@ -493,7 +483,7 @@ fn build_hp_chart_option(
     js_set(&y_axis_left, "min", &JsValue::from_f64(0.0));
     js_set(&y_axis_left, "max", &JsValue::from_f64(100.0));
     let y_label_left = js_sys::Object::new();
-    js_set(&y_label_left, "color", &JsValue::from_str(&css_var_or("--lt-yellow", "#f1c40f")));
+    js_set(&y_label_left, "color", &JsValue::from_str(&css_var("--text-yellow")));
     js_set(&y_axis_left, "axisLabel", &y_label_left);
     let y_split_left = js_sys::Object::new();
     js_set(&y_split_left, "show", &JsValue::FALSE);
@@ -506,7 +496,7 @@ fn build_hp_chart_option(
     js_set(&y_axis_right, "name", &JsValue::from_str("EHT"));
     js_set(&y_axis_right, "position", &JsValue::from_str("right"));
     let y_label_right = js_sys::Object::new();
-    js_set(&y_label_right, "color", &JsValue::from_str(&css_var_or("--lt-green", "#2ecc71")));
+    js_set(&y_label_right, "color", &JsValue::from_str(&css_var("--text-green")));
     js_set(&y_axis_right, "axisLabel", &y_label_right);
     let y_split_right = js_sys::Object::new();
     js_set(&y_split_right, "show", &JsValue::FALSE);
@@ -552,19 +542,17 @@ fn build_hp_chart_option(
     js_set(&series, "encode", &encode);
 
     // Series color drives the tooltip marker; lineStyle alone leaves it on the palette
-    js_set(&series, "color", &JsValue::from_str("#f1c40f"));
+    let hp_color = css_var("--text-yellow");
+    js_set(&series, "color", &JsValue::from_str(&hp_color));
     let line_style = js_sys::Object::new();
-    js_set(&line_style, "color", &JsValue::from_str("#f1c40f"));
+    js_set(&line_style, "color", &JsValue::from_str(&hp_color));
     js_set(&line_style, "width", &JsValue::from_f64(2.0));
     js_set(&series, "lineStyle", &line_style);
 
     // Gradient fill
     let area_style = js_sys::Object::new();
-    js_set(
-        &area_style,
-        "color",
-        &JsValue::from_str("rgba(241, 196, 15, 0.15)"),
-    );
+    js_set(&area_style, "color", &JsValue::from_str(&hp_color));
+    js_set(&area_style, "opacity", &JsValue::from_f64(AREA_OPACITY));
     js_set(&series, "areaStyle", &area_style);
 
     // Data is already forward-filled by the backend query
@@ -591,10 +579,8 @@ fn build_hp_chart_option(
         let num_buckets = ((max_time_ms - min_time_ms) / bucket_ms + 1) as usize;
 
         // Build sparse lookup from EHT data
-        let eht_sparse: std::collections::HashMap<i64, f64> = eht
-            .iter()
-            .map(|p| (p.bucket_start_ms, p.total_value))
-            .collect();
+        let eht_sparse: std::collections::HashMap<i64, f64> =
+            eht.iter().map(|p| (p.bucket_start_ms, p.total_value)).collect();
 
         // Generate dense time series with 0s for missing buckets
         let mut eht_dense: Vec<(f64, f64)> = Vec::with_capacity(num_buckets);
@@ -615,19 +601,17 @@ fn build_hp_chart_option(
         js_set(&eht_series, "yAxisIndex", &JsValue::from_f64(1.0));
 
         // Thin green line
-        js_set(&eht_series, "color", &JsValue::from_str("#2ecc71"));
+        let eht_color = css_var("--metric-healing");
+        js_set(&eht_series, "color", &JsValue::from_str(&eht_color));
         let eht_line_style = js_sys::Object::new();
-        js_set(&eht_line_style, "color", &JsValue::from_str("#2ecc71"));
+        js_set(&eht_line_style, "color", &JsValue::from_str(&eht_color));
         js_set(&eht_line_style, "width", &JsValue::from_f64(1.0));
         js_set(&eht_series, "lineStyle", &eht_line_style);
 
         // Subtle green area fill
         let eht_area_style = js_sys::Object::new();
-        js_set(
-            &eht_area_style,
-            "color",
-            &JsValue::from_str("rgba(46, 204, 113, 0.15)"),
-        );
+        js_set(&eht_area_style, "color", &JsValue::from_str(&eht_color));
+        js_set(&eht_area_style, "opacity", &JsValue::from_f64(AREA_OPACITY));
         js_set(&eht_series, "areaStyle", &eht_area_style);
 
         let eht_arr = js_sys::Array::new();
@@ -687,14 +671,14 @@ pub struct ChartsPanelProps {
 #[component]
 pub fn ChartsPanel(props: ChartsPanelProps) -> Element {
     // Mirror time_range prop into a signal for reactivity
-    let mut time_range_signal = use_signal(|| props.time_range.clone());
-    
+    let mut time_range_signal = use_signal(|| props.time_range);
+
     // Mirror encounter_idx prop into a signal for reactivity
     let mut encounter_idx_signal = use_signal(|| props.encounter_idx);
 
     // Update signals when props change (runs on every render with new props)
     if *time_range_signal.read() != props.time_range {
-        time_range_signal.set(props.time_range.clone());
+        time_range_signal.set(props.time_range);
     }
     if *encounter_idx_signal.read() != props.encounter_idx {
         encounter_idx_signal.set(props.encounter_idx);
@@ -746,7 +730,7 @@ pub fn ChartsPanel(props: ChartsPanelProps) -> Element {
 
     // Propagate brush selections to parent via on_time_range_change callback
     {
-        let on_change = props.on_time_range_change.clone();
+        let on_change = props.on_time_range_change;
         use_effect(move || {
             if let Some((start, end)) = *brush_selection.read() {
                 // The brush coords are in seconds (x-axis values).
@@ -776,7 +760,7 @@ pub fn ChartsPanel(props: ChartsPanelProps) -> Element {
     // Load time series data when entity or time range changes
     use_effect(move || {
         let idx = encounter_idx_signal();
-        let tr = time_range_signal.read().clone();
+        let tr = *time_range_signal.read();
         let entity = selected_entity.read().clone();
 
         // Wait for entity auto-selection before loading
@@ -802,24 +786,47 @@ pub fn ChartsPanel(props: ChartsPanelProps) -> Element {
             // only one chart redraw instead of up to 5 intermediate redraws.
             // Without batching, each .set() between .await points allows the
             // runtime to process re-renders, causing visible chart flicker.
-            let new_dps = api::query_dps_over_time(idx, bucket_ms, Some(&entity), tr_opt).await;
-            let new_hps = api::query_hps_over_time(idx, bucket_ms, Some(&entity), tr_opt).await;
-            let new_ehps = api::query_ehps_over_time(idx, bucket_ms, Some(&entity), tr_opt).await;
-            let new_dtps = api::query_dtps_over_time(idx, bucket_ms, Some(&entity), tr_opt).await;
-            let new_eht = api::query_eht_over_time(idx, bucket_ms, Some(&entity), tr_opt).await;
-            let new_hp = api::query_hp_over_time(idx, bucket_ms, Some(&entity), tr_opt).await;
+            // The series are independent, so they are requested together.
+            use futures_util::future::join3;
+            let ((new_dps, new_hps, new_ehps), (new_dtps, new_eht, new_hp)) = futures_util::future::join(
+                join3(
+                    api::query_dps_over_time(idx, bucket_ms, Some(&entity), tr_opt),
+                    api::query_hps_over_time(idx, bucket_ms, Some(&entity), tr_opt),
+                    api::query_ehps_over_time(idx, bucket_ms, Some(&entity), tr_opt),
+                ),
+                join3(
+                    api::query_dtps_over_time(idx, bucket_ms, Some(&entity), tr_opt),
+                    api::query_eht_over_time(idx, bucket_ms, Some(&entity), tr_opt),
+                    api::query_hp_over_time(idx, bucket_ms, Some(&entity), tr_opt),
+                ),
+            )
+            .await;
 
             // Check epoch once after all fetches — discard if stale
-            if *load_epoch.read() != current_gen { return; }
+            if *load_epoch.read() != current_gen {
+                return;
+            }
 
             // Batch-write all signals without any .await between them so
             // Dioxus coalesces them into a single re-render
-            if let Some(data) = new_dps { dps_data.set(data); }
-            if let Some(data) = new_hps { hps_data.set(data); }
-            if let Some(data) = new_ehps { ehps_data.set(data); }
-            if let Some(data) = new_dtps { dtps_data.set(data); }
-            if let Some(data) = new_eht { eht_data.set(data); }
-            if let Some(data) = new_hp { hp_data.set(data); }
+            if let Some(data) = new_dps {
+                dps_data.set(data);
+            }
+            if let Some(data) = new_hps {
+                hps_data.set(data);
+            }
+            if let Some(data) = new_ehps {
+                ehps_data.set(data);
+            }
+            if let Some(data) = new_dtps {
+                dtps_data.set(data);
+            }
+            if let Some(data) = new_eht {
+                eht_data.set(data);
+            }
+            if let Some(data) = new_hp {
+                hp_data.set(data);
+            }
 
             loading.set(false);
         });
@@ -829,17 +836,15 @@ pub fn ChartsPanel(props: ChartsPanelProps) -> Element {
     use_effect(move || {
         let idx = encounter_idx_signal();
         let duration = props.duration_secs;
-        let tr = time_range_signal.read().clone();
+        let tr = *time_range_signal.read();
         let entity = selected_entity.read().clone();
         let sf = source_filter.read().clone();
 
         let Some(entity) = entity else { return };
 
-        // Clear stale effect data immediately so icons don't show wrong player's effects.
-        // Spinner for historical only: live refreshes would make it flicker
+        // The previous rows stay up (dimmed) until the new ones land, so the table
+        // doesn't blink empty. Historical only: live refreshes would make it flicker
         effects_loading.set(idx.is_some());
-        active_effects.set(Vec::new());
-        passive_effects.set(Vec::new());
         selected_effects.set(Vec::new());
         effect_windows.set(Vec::new());
 
@@ -851,14 +856,10 @@ pub fn ChartsPanel(props: ChartsPanelProps) -> Element {
             };
             let sf_opt = if sf == "all" { None } else { Some(sf.as_str()) };
 
-            if let Some(data) =
-                api::query_effect_uptime(idx, Some(&entity), tr_opt, duration, sf_opt).await
-            {
-                let (active, passive): (Vec<_>, Vec<_>) =
-                    data.into_iter().partition(|e| e.is_active);
-                active_effects.set(active);
-                passive_effects.set(passive);
-            }
+            let data = api::query_effect_uptime(idx, Some(&entity), tr_opt, duration, sf_opt).await;
+            let (active, passive): (Vec<_>, Vec<_>) = data.unwrap_or_default().into_iter().partition(|e| e.is_active);
+            active_effects.set(active);
+            passive_effects.set(passive);
             effects_loading.set(false);
         });
     });
@@ -867,7 +868,7 @@ pub fn ChartsPanel(props: ChartsPanelProps) -> Element {
     use_effect(move || {
         let idx = encounter_idx_signal();
         let duration = props.duration_secs;
-        let tr = time_range_signal.read().clone();
+        let tr = *time_range_signal.read();
         let effects = selected_effects.read().clone();
         let entity = selected_entity.read().clone();
         let sf = source_filter.read().clone();
@@ -885,8 +886,7 @@ pub fn ChartsPanel(props: ChartsPanelProps) -> Element {
                 let mut all_windows = Vec::new();
                 for (eid, color) in effects {
                     if let Some(windows) =
-                        api::query_effect_windows(idx, eid, entity.as_deref(), tr_opt, duration, sf_opt)
-                            .await
+                        api::query_effect_windows(idx, eid, entity.as_deref(), tr_opt, duration, sf_opt).await
                     {
                         for w in windows {
                             all_windows.push((eid, w, color));
@@ -899,7 +899,12 @@ pub fn ChartsPanel(props: ChartsPanelProps) -> Element {
     });
 
     // Update charts when data changes - read signals inside effect to track dependencies
+    let active_theme = try_use_context::<ActiveTheme>();
     use_effect(move || {
+        // Colours resolve from CSS when the options are built: redraw when the theme flips
+        if let Some(ActiveTheme(t)) = active_theme {
+            t.read();
+        }
         // Read all reactive signals to establish dependencies
         let show_dps_val = *show_dps.read();
         let show_hps_val = *show_hps.read();
@@ -938,40 +943,62 @@ pub fn ChartsPanel(props: ChartsPanelProps) -> Element {
             // Live: update in-place, no animation, no brush re-registration, no resize.
             // Brush handlers are already registered from the initial render;
             // re-registering would leak closures and cause a visual cursor reset flash.
-            if show_dps_val && !dps.is_empty() {
-                if let Some(chart) = init_chart("chart-dps") {
-                    let option = build_time_series_option(
-                        &dps, None, "DPS", "#e74c3c", None,
-                        "rgba(231, 76, 60, 0.15)", &windows, "DPS", false,
-                    );
-                    set_chart_option(&chart, &option);
-                }
+            if show_dps_val
+                && !dps.is_empty()
+                && let Some(chart) = init_chart("chart-dps")
+            {
+                let option = build_time_series_option(
+                    &dps,
+                    None,
+                    "DPS",
+                    &css_var("--metric-damage"),
+                    None,
+                    &windows,
+                    "DPS",
+                    false,
+                );
+                set_chart_option(&chart, &option);
             }
-            if show_hps_val && !hps.is_empty() {
-                if let Some(chart) = init_chart("chart-hps") {
-                    let ehps_ref = if !ehps.is_empty() { Some(ehps.as_slice()) } else { None };
-                    let option = build_time_series_option(
-                        &hps, ehps_ref, "HPS", "#2ecc71", Some("#3498db"),
-                        "rgba(46, 204, 113, 0.15)", &windows, "HPS", false,
-                    );
-                    set_chart_option(&chart, &option);
-                }
+            if show_hps_val
+                && !hps.is_empty()
+                && let Some(chart) = init_chart("chart-hps")
+            {
+                let ehps_ref = if !ehps.is_empty() { Some(ehps.as_slice()) } else { None };
+                let option = build_time_series_option(
+                    &hps,
+                    ehps_ref,
+                    "HPS",
+                    &css_var("--metric-healing"),
+                    Some(&css_var("--metric-effective-healing")),
+                    &windows,
+                    "HPS",
+                    false,
+                );
+                set_chart_option(&chart, &option);
             }
-            if show_dtps_val && !dtps.is_empty() {
-                if let Some(chart) = init_chart("chart-dtps") {
-                    let option = build_time_series_option(
-                        &dtps, None, "DTPS", "#e67e22", None,
-                        "rgba(230, 126, 34, 0.15)", &windows, "DTPS", false,
-                    );
-                    set_chart_option(&chart, &option);
-                }
+            if show_dtps_val
+                && !dtps.is_empty()
+                && let Some(chart) = init_chart("chart-dtps")
+            {
+                let option = build_time_series_option(
+                    &dtps,
+                    None,
+                    "DTPS",
+                    &css_var("--metric-taken"),
+                    None,
+                    &windows,
+                    "DTPS",
+                    false,
+                );
+                set_chart_option(&chart, &option);
             }
-            if show_hp_val && !hp.is_empty() {
-                if let Some(chart) = init_chart("chart-hp") {
-                    let eht_ref = if !eht.is_empty() { Some(eht.as_slice()) } else { None };
-                    let option = build_hp_chart_option(&hp, eht_ref, &windows, false);
-                    set_chart_option(&chart, &option);
-                }
+            if show_hp_val
+                && !hp.is_empty()
+                && let Some(chart) = init_chart("chart-hp")
+            {
+                let eht_ref = if !eht.is_empty() { Some(eht.as_slice()) } else { None };
+                let option = build_hp_chart_option(&hp, eht_ref, &windows, false);
+                set_chart_option(&chart, &option);
             }
         } else {
             // Historical: wait for the DOM to lay out/paint (two frames), then init
@@ -980,50 +1007,71 @@ pub fn ChartsPanel(props: ChartsPanelProps) -> Element {
                 next_animation_frame().await;
                 next_animation_frame().await;
 
-                if show_dps_val && !dps.is_empty() {
-                    if let Some(chart) = init_chart("chart-dps") {
-                        let option = build_time_series_option(
-                            &dps, None, "DPS", "#e74c3c", None,
-                            "rgba(231, 76, 60, 0.15)", &windows, "DPS", false,
-                        );
-                        set_chart_option(&chart, &option);
-                        register_brush_handler(&chart, brush_selection);
-                        activate_brush(&chart);
-                    }
+                if show_dps_val
+                    && !dps.is_empty()
+                    && let Some(chart) = init_chart("chart-dps")
+                {
+                    let option = build_time_series_option(
+                        &dps,
+                        None,
+                        "DPS",
+                        &css_var("--metric-damage"),
+                        None,
+                        &windows,
+                        "DPS",
+                        false,
+                    );
+                    set_chart_option(&chart, &option);
+                    register_brush_handler(&chart, brush_selection);
+                    activate_brush(&chart);
                 }
-                if show_hps_val && !hps.is_empty() {
-                    if let Some(chart) = init_chart("chart-hps") {
-                        let ehps_ref = if !ehps.is_empty() { Some(ehps.as_slice()) } else { None };
-                        let option = build_time_series_option(
-                            &hps, ehps_ref, "HPS", "#2ecc71", Some("#3498db"),
-                            "rgba(46, 204, 113, 0.15)", &windows, "HPS", false,
-                        );
-                        set_chart_option(&chart, &option);
-                        register_brush_handler(&chart, brush_selection);
-                        activate_brush(&chart);
-                    }
+                if show_hps_val
+                    && !hps.is_empty()
+                    && let Some(chart) = init_chart("chart-hps")
+                {
+                    let ehps_ref = if !ehps.is_empty() { Some(ehps.as_slice()) } else { None };
+                    let option = build_time_series_option(
+                        &hps,
+                        ehps_ref,
+                        "HPS",
+                        &css_var("--metric-healing"),
+                        Some(&css_var("--metric-effective-healing")),
+                        &windows,
+                        "HPS",
+                        false,
+                    );
+                    set_chart_option(&chart, &option);
+                    register_brush_handler(&chart, brush_selection);
+                    activate_brush(&chart);
                 }
-                if show_dtps_val && !dtps.is_empty() {
-                    if let Some(chart) = init_chart("chart-dtps") {
-                        let option = build_time_series_option(
-                            &dtps, None, "DTPS", "#e67e22", None,
-                            "rgba(230, 126, 34, 0.15)", &windows, "DTPS", false,
-                        );
-                        set_chart_option(&chart, &option);
-                        register_brush_handler(&chart, brush_selection);
-                        activate_brush(&chart);
-                    }
+                if show_dtps_val
+                    && !dtps.is_empty()
+                    && let Some(chart) = init_chart("chart-dtps")
+                {
+                    let option = build_time_series_option(
+                        &dtps,
+                        None,
+                        "DTPS",
+                        &css_var("--metric-taken"),
+                        None,
+                        &windows,
+                        "DTPS",
+                        false,
+                    );
+                    set_chart_option(&chart, &option);
+                    register_brush_handler(&chart, brush_selection);
+                    activate_brush(&chart);
                 }
-                if show_hp_val && !hp.is_empty() {
-                    if let Some(chart) = init_chart("chart-hp") {
-                        let eht_ref = if !eht.is_empty() { Some(eht.as_slice()) } else { None };
-                        let option = build_hp_chart_option(&hp, eht_ref, &windows, false);
-                        set_chart_option(&chart, &option);
-                        register_brush_handler(&chart, brush_selection);
-                        activate_brush(&chart);
-                    }
+                if show_hp_val
+                    && !hp.is_empty()
+                    && let Some(chart) = init_chart("chart-hp")
+                {
+                    let eht_ref = if !eht.is_empty() { Some(eht.as_slice()) } else { None };
+                    let option = build_hp_chart_option(&hp, eht_ref, &windows, false);
+                    set_chart_option(&chart, &option);
+                    register_brush_handler(&chart, brush_selection);
+                    activate_brush(&chart);
                 }
-
             });
         }
     });
@@ -1049,8 +1097,7 @@ pub fn ChartsPanel(props: ChartsPanelProps) -> Element {
 
             // Rate charts: highlight lanes scale to the burst data's max. peek the
             // data signals so this effect only depends on the windows.
-            let max_of =
-                |d: &[TimeSeriesPoint]| d.iter().map(|p| p.total_value).fold(0.0_f64, f64::max);
+            let max_of = |d: &[TimeSeriesPoint]| d.iter().map(|p| p.total_value).fold(0.0_f64, f64::max);
             if show_dps_val && let Some(chart) = get_chart("chart-dps") {
                 apply_effect_markareas(&chart, &windows, max_of(&dps_data.peek()));
             }
@@ -1079,7 +1126,17 @@ pub fn ChartsPanel(props: ChartsPanelProps) -> Element {
     let sorted_effects = {
         let active = active_effects.read();
         let passive = passive_effects.read();
-        let mut all: Vec<EffectChartData> = active.iter().chain(passive.iter()).cloned().collect();
+        let defensive = DEFENSIVE_ONLY();
+        let mut all: Vec<EffectChartData> = active
+            .iter()
+            .chain(passive.iter())
+            .filter(|e| !defensive || e.is_defensive)
+            .cloned()
+            .collect();
+        // Named per the naming preference before sorting, so the order follows what is shown
+        for e in &mut all {
+            e.effect_name = display_name(e.effect_id, &e.effect_name).into_owned();
+        }
         let col = *effect_sort_col.read();
         let asc = *effect_sort_asc.read();
         all.sort_by(|a, b| {
@@ -1157,7 +1214,7 @@ pub fn ChartsPanel(props: ChartsPanelProps) -> Element {
                                     if empty && !loading_now && !is_live {
                                         div { key: "{id}", class: "chart-empty", "{msg}" }
                                     } else {
-                                        div { key: "{id}", class: "chart-slot",
+                                        div { key: "{id}", class: if loading_now { "chart-slot stale" } else { "chart-slot" },
                                             div { id: "{id}", class: "chart-container" }
                                             if loading_now {
                                                 div { class: "charts-loading", i { class: "fa-solid fa-spinner fa-spin" } }
@@ -1199,13 +1256,17 @@ pub fn ChartsPanel(props: ChartsPanelProps) -> Element {
 
                 // Combined effects table (active abilities + passive effects)
                 div { class: "effects-section",
-                    h4 { "Effects" }
-                    if effects_loading() {
+                    h4 { class: "flex items-center",
+                        "Effects"
+                        AbilityNamingPills {}
+                        DefensivePill { compact: true }
+                    }
+                    if sorted_effects.is_empty() && effects_loading() {
                         div { class: "effects-loading", i { class: "fa-solid fa-spinner fa-spin" } }
                     } else if sorted_effects.is_empty() {
                         div { class: "effects-empty", "No effects" }
                     } else {
-                        div { class: "effect-table-wrapper",
+                        div { class: if effects_loading() { "effect-table-wrapper stale" } else { "effect-table-wrapper" },
                             table { class: "effect-table",
                                 thead {
                                     {
@@ -1256,9 +1317,9 @@ pub fn ChartsPanel(props: ChartsPanelProps) -> Element {
                                                         }
                                                         selected_effects.set(effects);
                                                     },
-                                                    td { class: "effect-name-cell", title: "{effect.effect_name}",
+                                                    td { title: "{effect.effect_name}",
                                                         div { class: "effect-name-inner",
-                                                            AbilityIcon { key: "{icon_id}", ability_id: icon_id, size: 16 }
+                                                            AbilityIcon { key: "{icon_id}", ability_id: display_id(icon_id), size: 16 }
                                                             if effect.effect_name.is_empty() {
                                                                 span { class: "effect-id-fallback", "{eid}" }
                                                             } else {

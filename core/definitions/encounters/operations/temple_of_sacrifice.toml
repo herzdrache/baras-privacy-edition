@@ -10,8 +10,12 @@ area_id = 3367426158755840
 # ═══════════════════════════════════════════════════════════════════════════════
 [[boss]]
 id = "malaphar"
+parsely_slug = "malaphar-the-savage"
 name = "Malaphar the Savage"
 difficulties = ["story", "veteran"]
+map_pages = [
+    "temple_of_sacrifice__entrance_hall.webp",
+]
 
 [[boss.entities]]
 name = "Malaphar the Savage"
@@ -102,8 +106,12 @@ value = 10
 # ═══════════════════════════════════════════════════════════════════════════════
 [[boss]]
 id = "sword_squadron"
+parsely_slug = "sword-squadron"
 name = "Sword Squadron"
 difficulties = ["story", "veteran"]
+map_pages = [
+    "temple_of_sacrifice__exterior_forest.webp",
+]
 
 [[boss.entities]]
 name = "Sword Squadron Unit 1"
@@ -268,8 +276,12 @@ difficulties = ["veteran"]
 # ═══════════════════════════════════════════════════════════════════════════════
 [[boss]]
 id = "underlurker"
+parsely_slug = "the-underlurker"
 name = "The Underlurker"
 difficulties = ["story", "veteran"]
+map_pages = [
+    "temple_of_sacrifice__interior_cave.webp",
+]
 
 [[boss.entities]]
 name = "The Underlurker"
@@ -352,6 +364,7 @@ difficulties = ["veteran"]
 # ═══════════════════════════════════════════════════════════════════════════════
 [[boss]]
 id = "revanite_commanders"
+parsely_slug = "revanite-commanders"
 name = "Revanite Commanders"
 difficulties = ["story", "veteran"]
 # its a faceroll do you really need timers ??
@@ -361,6 +374,9 @@ name = "Sano"
 ids = [3456894622498816]
 is_boss = true
 is_kill_target = true
+map_pages = [
+    "temple_of_sacrifice__temple_interior.webp",
+]
 
 [[boss.entities]]
 name = "Deer Jerker"
@@ -383,12 +399,18 @@ is_kill_target = true
 #   Floor 3: Resonance Transition → Phase 4 (Revan 28%-9%) → Phase 5 (Machine Core)
 [[boss]]
 id = "revan"
+parsely_slug = "revan"
 name = "Revan"
 difficulties = ["story", "veteran"]
 is_final_boss = true
-has_victory_trigger = true
+hold_combat_until_victory = true
 victory_trigger = { type = "entity_death", selector = ["Machine Core"] }
 victory_trigger_difficulties = ["veteran"]
+map_pages = [
+    "temple_of_sacrifice__revan_boss_lvl_2.webp",
+    "temple_of_sacrifice__revan_boss_lvl_3.webp",
+    "temple_of_sacrifice__revan_boss.webp",
+]
 
 # -- Entities --
 [[boss.entities]]
@@ -895,15 +917,25 @@ difficulties = ["veteran"]
 # Challenges
 # ═══════════════════════════════════════════════════════════════════════════════
 
-# Track DPS during the Machine Core burn phase
+# Set on the first hit on the Machine Core, so the burn is timed from the
+# first damage rather than from the core spawning
+[[boss.counters]]
+id = "rev_core_hit"
+name = "Machine Core Hit"
+increment_on = { type = "damage_taken", target = { selector = [3447583133401088] } }
+set_value = 1
+
+# Track DPS during the Machine Core burn, from its first hit
 [[boss.challenge]]
 id = "rev_core_dps"
 name = "Machine Core Burn"
 metric = "damage"
 
 [[boss.challenge.conditions]]
-type = "phase"
-phase_ids = ["revan_core"]
+type = "counter"
+counter_id = "rev_core_hit"
+operator = "eq"
+value = 1
 
 [[boss.challenge.conditions]]
 type = "target"

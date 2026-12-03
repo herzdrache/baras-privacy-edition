@@ -17,34 +17,35 @@ mod challenges;
 mod combat_time;
 mod cooldowns;
 mod dot_tracker;
-mod effects;
-mod enemy_frames;
 mod effects_ab;
+mod enemy_frames;
 mod metric;
+mod metric_samples;
+mod metric_values;
 mod notes;
 mod operation_timer;
 mod personal;
+mod pvp_scorecard;
 mod raid;
+mod raid_grid;
+mod samples;
 mod timers;
 
 pub use ability_cast::{AbilityCastConfig, AbilityCastData, AbilityCastEntry, AbilityCastOverlay};
+pub use ability_queue::{AbilityQueueConfig, AbilityQueueOverlay};
 pub use alerts::{AlertEntry, AlertsData, AlertsOverlay};
 pub use boss_health::{BossEffectIcon, BossHealthData, BossHealthOverlay};
-pub use combat_time::{CombatTimeConfig, CombatTimeData, CombatTimeOverlay};
 pub use challenges::{ChallengeData, ChallengeEntry, ChallengeOverlay, PlayerContribution};
+pub use combat_time::{CombatTimeConfig, CombatTimeData, CombatTimeOverlay};
 pub use cooldowns::{CooldownConfig, CooldownData, CooldownEntry, CooldownOverlay};
 pub use dot_tracker::{DotEntry, DotTarget, DotTrackerConfig, DotTrackerData, DotTrackerOverlay};
-pub use enemy_frames::{
-    EnemyFrame, EnemyFramesConfig, EnemyFramesData, EnemyFramesOverlay,
-};
+pub use effects_ab::{EffectABEntry, EffectsABConfig, EffectsABData, EffectsABOverlay, EffectsLayout};
+pub use enemy_frames::{EnemyFrame, EnemyFramesConfig, EnemyFramesData, EnemyFramesOverlay};
+pub use metric::{MetricData, MetricEntry, MetricOverlay};
 pub use notes::{NotesConfig, NotesData, NotesOverlay};
 pub use operation_timer::{OperationTimerConfig, OperationTimerData, OperationTimerOverlay};
-pub use effects::{EffectEntry, EffectsData, EffectsOverlay};
-pub use effects_ab::{
-    EffectABEntry, EffectsABConfig, EffectsABData, EffectsABOverlay, EffectsLayout,
-};
-pub use metric::{MetricData, MetricEntry, MetricOverlay};
 pub use personal::{PersonalOverlay, PersonalStats};
+pub use pvp_scorecard::{PvpScorecardData, PvpScorecardOverlay};
 pub use raid::{
     // Effect config bounds (for UI sliders, validation, etc.)
     EFFECT_OFFSET_DEFAULT,
@@ -64,7 +65,6 @@ pub use raid::{
     SwapState,
     raid_slot_rects,
 };
-pub use ability_queue::{AbilityQueueConfig, AbilityQueueOverlay};
 pub use timers::{AbilityQueueData, AbilityQueueEntry, TimerData, TimerEntry, TimerOverlay};
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -93,9 +93,10 @@ pub enum RaidRegistryAction {
 }
 
 use crate::frame::OverlayFrame;
+use crate::stepper::StepRequest;
 use baras_core::context::{
-    AlertsOverlayConfig, BossHealthConfig, ChallengeOverlayConfig, OverlayAppearanceConfig,
-    PersonalOverlayConfig, TimerOverlayConfig,
+    AlertsOverlayConfig, BossHealthConfig, ChallengeOverlayConfig, OverlayAppearanceConfig, PersonalOverlayConfig,
+    TimerOverlayConfig,
 };
 use baras_types::{ClassColorConfig, ClassIconMode};
 
@@ -112,14 +113,14 @@ pub enum OverlayData {
     Personal(PersonalStats),
     /// Raid frame data
     Raid(RaidFrameData),
+    /// Players whose names appear in the current combat metrics.
+    ObsPlayers(Vec<crate::stream_privacy::ObsPlayer>),
     /// Boss health bar data
     BossHealth(BossHealthData),
     /// Timer A countdown bars (default)
     TimersA(TimerData),
     /// Timer B countdown bars
     TimersB(TimerData),
-    /// Effects countdown bars (legacy)
-    Effects(EffectsData),
     /// Challenge metrics during boss encounters
     Challenges(ChallengeData),
     /// Alert text notifications
@@ -146,58 +147,72 @@ pub enum OverlayData {
     AbilityQueue(AbilityQueueData),
     /// Enemy HP frames (PvP)
     EnemyFrames(EnemyFramesData),
+    /// Local player's PvP scorecard (None = nothing to show)
+    PvpScorecard(Option<PvpScorecardData>),
     /// Recently cast abilities (local player)
     AbilityCast(AbilityCastData),
 }
 
 /// Configuration updates that can be sent to overlays
 ///
-/// Each variant carries the overlay-specific config, background alpha (`u8`),
-/// and `european_number_format` (`bool`) for number display formatting.
+/// Each variant carries the overlay-specific config and, where numbers are
+/// shown, `european_number_format` (`bool`).
 #[derive(Debug, Clone)]
 pub enum OverlayConfigUpdate {
-    /// Appearance config for metric overlays (+ alpha, show_empty, stack_bottom, scale, icon_mode, font_scale, dynamic_background, european, show_background_bar, class_colors, gradient_intensity)
-    Metric(OverlayAppearanceConfig, u8, bool, bool, f32, ClassIconMode, f32, bool, bool, bool, ClassColorConfig, f32),
-    /// Config for personal overlay (+ background alpha, european)
-    Personal(PersonalOverlayConfig, u8, bool),
-    /// Config for raid overlay (+ background alpha, european)
-    Raid(RaidOverlayConfig, u8, bool),
-    /// Config for boss health overlay (+ background alpha, european)
-    BossHealth(BossHealthConfig, u8, bool),
-    /// Config for timer A overlay (+ background alpha, european)
-    TimersA(TimerOverlayConfig, u8, bool),
-    /// Config for timer B overlay (+ background alpha, european)
-    TimersB(TimerOverlayConfig, u8, bool),
-    /// Config for effects overlay (+ background alpha, european) - legacy
-    Effects(TimerOverlayConfig, u8, bool),
-    /// Config for challenge overlay (+ background alpha, european, class icon mode)
-    Challenge(ChallengeOverlayConfig, u8, bool, ClassIconMode),
-    /// Config for alerts overlay (+ background alpha, european)
-    Alerts(AlertsOverlayConfig, u8, bool),
-    /// Config for Effects A overlay (+ background alpha, european)
-    EffectsA(EffectsABConfig, u8, bool),
-    /// Config for Effects B overlay (+ background alpha, european)
-    EffectsB(EffectsABConfig, u8, bool),
-    /// Config for Effects C overlay (+ background alpha, european)
-    EffectsC(EffectsABConfig, u8, bool),
-    /// Config for cooldown overlay (+ background alpha, european)
-    Cooldowns(CooldownConfig, u8, bool),
-    /// Config for cooldown B overlay (+ background alpha, european)
-    CooldownsB(CooldownConfig, u8, bool),
-    /// Config for DOT tracker overlay (+ background alpha, european)
-    DotTracker(DotTrackerConfig, u8, bool),
-    /// Config for notes overlay (+ background alpha, european)
-    Notes(NotesConfig, u8, bool),
-    /// Config for combat time overlay (+ background alpha, european)
-    CombatTime(CombatTimeConfig, u8, bool),
-    /// Config for operation timer overlay (+ background alpha)
-    OperationTimer(OperationTimerConfig, u8),
-    /// Config for ability queue overlay (+ background alpha)
-    AbilityQueue(AbilityQueueConfig, u8),
-    /// Config for enemy frames overlay (+ background alpha, european)
-    EnemyFrames(EnemyFramesConfig, u8, bool),
-    /// Config for ability cast overlay (+ background alpha)
-    AbilityCast(AbilityCastConfig, u8),
+    /// Appearance config for metric overlays (+ show_empty, stack_bottom, scale, icon_mode, font_scale, dynamic_background, european, show_background_bar, class_colors, gradient_intensity)
+    Metric(
+        OverlayAppearanceConfig,
+        bool,
+        bool,
+        f32,
+        ClassIconMode,
+        f32,
+        bool,
+        bool,
+        bool,
+        ClassColorConfig,
+        f32,
+    ),
+    /// Config for personal overlay (+ european)
+    Personal(PersonalOverlayConfig, bool),
+    /// Config for raid overlay (+ grid, european, resize the window for a grid change)
+    Raid(RaidOverlayConfig, RaidGridLayout, bool, bool),
+    /// Config for boss health overlay (+ european)
+    BossHealth(BossHealthConfig, bool),
+    /// Config for timer A overlay (+ european)
+    TimersA(TimerOverlayConfig, bool),
+    /// Config for timer B overlay (+ european)
+    TimersB(TimerOverlayConfig, bool),
+    /// Config for challenge overlay (+ european, class icon mode)
+    Challenge(ChallengeOverlayConfig, bool, ClassIconMode),
+    /// Config for alerts overlay (+ european)
+    Alerts(AlertsOverlayConfig, bool),
+    /// Config for Effects A overlay (+ european)
+    EffectsA(EffectsABConfig, bool),
+    /// Config for Effects B overlay (+ european)
+    EffectsB(EffectsABConfig, bool),
+    /// Config for Effects C overlay (+ european)
+    EffectsC(EffectsABConfig, bool),
+    /// Config for cooldown overlay (+ european)
+    Cooldowns(CooldownConfig, bool),
+    /// Config for cooldown B overlay (+ european)
+    CooldownsB(CooldownConfig, bool),
+    /// Config for DOT tracker overlay (+ european)
+    DotTracker(DotTrackerConfig, bool),
+    /// Config for notes overlay (+ european)
+    Notes(NotesConfig, bool),
+    /// Config for combat time overlay (+ european)
+    CombatTime(CombatTimeConfig, bool),
+    /// Config for operation timer overlay
+    OperationTimer(OperationTimerConfig),
+    /// Config for ability queue overlay
+    AbilityQueue(AbilityQueueConfig),
+    /// Config for enemy frames overlay (+ european)
+    EnemyFrames(EnemyFramesConfig, bool),
+    /// Config for ability cast overlay
+    AbilityCast(AbilityCastConfig),
+    /// Config for PvP scorecard overlay (+ european)
+    PvpScorecard(baras_types::PvpScorecardOverlayConfig, bool),
 }
 
 /// Position information for an overlay
@@ -243,7 +258,14 @@ pub trait Overlay: 'static {
     /// Poll for window events (non-blocking)
     ///
     /// Returns `false` if the window should close (e.g., user closed it).
-    fn poll_events(&mut self) -> bool;
+    fn poll_events(&mut self) -> bool {
+        self.frame_mut().poll_events()
+    }
+
+    /// Stepper clicks made in move mode since the last call
+    fn take_pending_steps(&mut self) -> Vec<StepRequest> {
+        self.frame_mut().take_pending_steps()
+    }
 
     /// Get the underlying frame for position/size queries
     fn frame(&self) -> &OverlayFrame;
@@ -315,16 +337,15 @@ pub trait Overlay: 'static {
     fn needs_render(&self) -> bool {
         false
     }
+
+    /// Called when the frame's style, font or size changed outside `update_config`,
+    /// so an overlay that skips unchanged frames repaints anyway.
+    fn invalidate(&mut self) {}
 }
 
 /// Source/target annotation for personal overlays (Effects A/B/C, Cooldowns).
 /// Both → `Source → Target`; target only → `T: Target`; source only → `Source`.
-pub(crate) fn entity_label(
-    display_source: bool,
-    source: &str,
-    show_target: bool,
-    target: &str,
-) -> Option<String> {
+pub(crate) fn entity_label(display_source: bool, source: &str, show_target: bool, target: &str) -> Option<String> {
     let src = display_source && !source.is_empty();
     let tgt = show_target && !target.is_empty();
     match (src, tgt) {

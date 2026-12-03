@@ -87,6 +87,7 @@ impl WorkerPlayerDiscipline {
             discipline_id: self.discipline_id,
             discipline_name: self.discipline_name.clone(),
             discipline_inferred: self.discipline_inferred,
+            discipline_candidates: 0,
             is_dead: false,
             death_time: None,
             received_revive_immunity: false,
@@ -176,6 +177,15 @@ pub struct ParseWorkerOutput {
     /// Operation timer start crossings, for the pull history store.
     #[serde(default)]
     pub timer_starts: Vec<baras_types::history::TimerStart>,
+    /// Instanced-area stays, for the pull history store.
+    #[serde(default)]
+    pub visits: Vec<baras_types::history::InstanceVisit>,
+    /// Mid-session start, resumed log and final roaming area, for the pull history store.
+    #[serde(default)]
+    pub continuity: baras_types::history::LogContinuity,
+    /// Distinct areas entered, for the pull history store.
+    #[serde(default)]
+    pub areas_seen: Vec<baras_types::history::AreaSeen>,
     /// Elapsed time in milliseconds.
     pub elapsed_ms: u128,
 }

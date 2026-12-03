@@ -17,7 +17,7 @@ use x11rb::protocol::xproto::*;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
-use super::{MAX_OVERLAY_HEIGHT, MAX_OVERLAY_WIDTH, MIN_OVERLAY_SIZE, RESIZE_CORNER_SIZE};
+use super::{MAX_OVERLAY_HEIGHT, MAX_OVERLAY_WIDTH, MIN_OVERLAY_SIZE, ResizeCursor, ResizeEdges, region_contains};
 use super::{MonitorInfo, OverlayConfig, OverlayPlatform, PlatformError};
 
 // Atoms needed for EWMH hints
@@ -109,13 +109,19 @@ pub struct X11Overlay {
 
     // Interaction state
     click_through: bool,
-    snap_to_grid: bool,
+    snap: super::snap::Snap,
     drag_enabled: bool,
     is_dragging: bool,
     is_resizing: bool,
     in_resize_corner: bool,
+    resize_edges: ResizeEdges,
+    /// Resize cursors: horizontal, vertical, diagonal (NONE = not available)
+    resize_cursors: [Cursor; 3],
+    cursor: ResizeCursor,
     position_dirty: bool,
     pending_click: Option<(f32, f32)>,
+    region_press_held: bool,
+    interactive_region: Option<(i32, i32, u32, u32)>,
 
     // Drag tracking (root coordinates for stability)
     drag_start_root_x: i32,
@@ -148,11 +154,7 @@ impl X11Overlay {
     }
 
     /// Create a shared memory buffer for efficient pixel transfer
-    fn create_shm_buffer(
-        conn: &RustConnection,
-        width: u32,
-        height: u32,
-    ) -> Result<ShmBuffer, PlatformError> {
+    fn create_shm_buffer(conn: &RustConnection, width: u32, height: u32) -> Result<ShmBuffer, PlatformError> {
         let size = (width * height * 4) as usize;
 
         // Create anonymous shared memory
@@ -202,8 +204,7 @@ impl X11Overlay {
 
         // Create new buffer
         self.shm_buffer = Self::create_shm_buffer(&self.conn, self.width, self.height)?;
-        self.pixel_data
-            .resize((self.width * self.height * 4) as usize, 0);
+        self.pixel_data.resize((self.width * self.height * 4) as usize, 0);
 
         Ok(())
     }
@@ -273,16 +274,67 @@ impl X11Overlay {
         let _ = self.conn.flush();
     }
 
-    fn is_in_resize_corner(&self, x: i32, y: i32) -> bool {
-        x > (self.width as i32 - RESIZE_CORNER_SIZE)
-            && y > (self.height as i32 - RESIZE_CORNER_SIZE)
+    fn is_in_interactive_region(&self, x: i32, y: i32) -> bool {
+        region_contains(self.interactive_region, x as f64, y as f64)
+    }
+
+    /// The interactive region wins over the resize bands
+    fn resize_edges_at(&self, x: i32, y: i32) -> ResizeEdges {
+        if self.is_in_interactive_region(x, y) {
+            return ResizeEdges::default();
+        }
+        ResizeEdges::at(x as f64, y as f64, self.width, self.height)
+    }
+
+    /// Resize cursors from the core "cursor" font (sb_h_double_arrow,
+    /// sb_v_double_arrow, bottom_right_corner); any that fail stay NONE
+    fn create_resize_cursors(conn: &RustConnection) -> [Cursor; 3] {
+        const GLYPHS: [u16; 3] = [108, 116, 14];
+        let mut ids = [x11rb::NONE; 3];
+        let Ok(font) = conn.generate_id() else { return ids };
+        if conn.open_font(font, b"cursor").is_err() {
+            return ids;
+        }
+        for (id, glyph) in ids.iter_mut().zip(GLYPHS) {
+            if let Ok(cid) = conn.generate_id()
+                && conn
+                    .create_glyph_cursor(cid, font, font, glyph, glyph + 1, 0, 0, 0, 0xffff, 0xffff, 0xffff)
+                    .is_ok()
+            {
+                *id = cid;
+            }
+        }
+        let _ = conn.close_font(font);
+        ids
+    }
+
+    /// The pointer is over `edges`: light the grip and match the cursor
+    fn hover(&mut self, edges: ResizeEdges) {
+        // Mid-resize the grabbed edges hold, wherever the pointer is
+        let edges = if self.is_resizing { self.resize_edges } else { edges };
+        self.in_resize_corner = edges.any();
+        let cursor = edges.cursor(self.drag_enabled && !self.click_through);
+        if cursor == self.cursor {
+            return;
+        }
+        self.cursor = cursor;
+        let [horizontal, vertical, diagonal] = self.resize_cursors;
+        let id = match cursor {
+            ResizeCursor::Default => x11rb::NONE,
+            ResizeCursor::Horizontal => horizontal,
+            ResizeCursor::Vertical => vertical,
+            ResizeCursor::Diagonal => diagonal,
+        };
+        let _ = self
+            .conn
+            .change_window_attributes(self.window, &ChangeWindowAttributesAux::new().cursor(id));
+        let _ = self.conn.flush();
     }
 }
 
 impl OverlayPlatform for X11Overlay {
     fn new(config: OverlayConfig) -> Result<Self, PlatformError> {
-        let (conn, screen_num) =
-            x11rb::connect(None).map_err(|e| PlatformError::ConnectionFailed(e.to_string()))?;
+        let (conn, screen_num) = x11rb::connect(None).map_err(|e| PlatformError::ConnectionFailed(e.to_string()))?;
 
         // Intern atoms
         let atoms = AtomCollection::new(&conn)
@@ -310,32 +362,18 @@ impl OverlayPlatform for X11Overlay {
             .ok_or_else(|| PlatformError::UnsupportedFeature("32-bit ARGB visual".into()))?;
 
         // Create colormap for 32-bit visual
-        let colormap = conn
-            .generate_id()
-            .map_err(|e| PlatformError::Other(e.to_string()))?;
+        let colormap = conn.generate_id().map_err(|e| PlatformError::Other(e.to_string()))?;
         conn.create_colormap(ColormapAlloc::NONE, colormap, root, visual)
             .map_err(|e| PlatformError::Other(e.to_string()))?;
 
         // Resolve absolute position
         let monitors = get_all_monitors();
-        let (raw_x, raw_y) = super::resolve_absolute_position(
-            config.x,
-            config.y,
-            config.target_monitor_id.as_deref(),
-            &monitors,
-        );
-        let (abs_x, abs_y) = super::ensure_visible_on_monitor(
-            raw_x,
-            raw_y,
-            config.width,
-            config.height,
-            &monitors,
-        );
+        let (raw_x, raw_y) =
+            super::resolve_absolute_position(config.x, config.y, config.target_monitor_id.as_deref(), &monitors);
+        let (abs_x, abs_y) = super::ensure_visible_on_monitor(raw_x, raw_y, config.width, config.height, &monitors);
 
         // Create window
-        let window = conn
-            .generate_id()
-            .map_err(|e| PlatformError::Other(e.to_string()))?;
+        let window = conn.generate_id().map_err(|e| PlatformError::Other(e.to_string()))?;
 
         let win_aux = CreateWindowAux::new()
             .background_pixel(0)
@@ -368,14 +406,14 @@ impl OverlayPlatform for X11Overlay {
         .map_err(|e| PlatformError::Other(e.to_string()))?;
 
         // Create graphics context
-        let gc = conn
-            .generate_id()
-            .map_err(|e| PlatformError::Other(e.to_string()))?;
+        let gc = conn.generate_id().map_err(|e| PlatformError::Other(e.to_string()))?;
         conn.create_gc(gc, window, &CreateGCAux::new())
             .map_err(|e| PlatformError::Other(e.to_string()))?;
 
         // Create SHM buffer
         let shm_buffer = Self::create_shm_buffer(&conn, config.width, config.height)?;
+
+        let resize_cursors = Self::create_resize_cursors(&conn);
 
         let overlay = Self {
             conn,
@@ -390,13 +428,18 @@ impl OverlayPlatform for X11Overlay {
             pixel_data: vec![0u8; (config.width * config.height * 4) as usize],
             shm_buffer,
             click_through: config.click_through,
-            snap_to_grid: config.snap_to_grid,
+            snap: super::snap::Snap::new(&config.namespace, config.snap_to_grid),
             drag_enabled: true,
             is_dragging: false,
             is_resizing: false,
             in_resize_corner: false,
+            resize_edges: ResizeEdges::default(),
+            resize_cursors,
+            cursor: ResizeCursor::Default,
             position_dirty: false,
             pending_click: None,
+            region_press_held: false,
+            interactive_region: None,
             drag_start_root_x: 0,
             drag_start_root_y: 0,
             drag_start_win_x: abs_x,
@@ -416,10 +459,7 @@ impl OverlayPlatform for X11Overlay {
             .conn
             .map_window(window)
             .map_err(|e| PlatformError::Other(e.to_string()))?;
-        overlay
-            .conn
-            .flush()
-            .map_err(|e| PlatformError::Other(e.to_string()))?;
+        overlay.conn.flush().map_err(|e| PlatformError::Other(e.to_string()))?;
 
         Ok(overlay)
     }
@@ -475,10 +515,9 @@ impl OverlayPlatform for X11Overlay {
         // Recreate SHM buffer for new size
         let _ = self.recreate_shm_buffer();
 
-        let _ = self.conn.configure_window(
-            self.window,
-            &ConfigureWindowAux::new().width(width).height(height),
-        );
+        let _ = self
+            .conn
+            .configure_window(self.window, &ConfigureWindowAux::new().width(width).height(height));
 
         if !self.click_through {
             self.update_input_shape();
@@ -494,14 +533,20 @@ impl OverlayPlatform for X11Overlay {
         if enabled {
             self.is_dragging = false;
             self.is_resizing = false;
-            self.in_resize_corner = false;
+            self.hover(ResizeEdges::default());
         }
+    }
+
+    fn set_interactive_region(&mut self, region: Option<(i32, i32, u32, u32)>) {
+        self.interactive_region = region;
     }
 
     fn set_drag_enabled(&mut self, enabled: bool) {
         self.drag_enabled = enabled;
         if !enabled {
             self.is_dragging = false;
+            // Back to the plain cursor; move mode picks it up on the next motion
+            self.hover(ResizeEdges::default());
         }
     }
 
@@ -513,6 +558,10 @@ impl OverlayPlatform for X11Overlay {
         self.pending_click.take()
     }
 
+    fn is_region_press_held(&self) -> bool {
+        self.region_press_held
+    }
+
     fn in_resize_corner(&self) -> bool {
         self.in_resize_corner
     }
@@ -522,8 +571,7 @@ impl OverlayPlatform for X11Overlay {
     }
 
     fn pending_size(&self) -> Option<(u32, u32)> {
-        self.is_resizing
-            .then_some((self.pending_width, self.pending_height))
+        self.is_resizing.then_some((self.pending_width, self.pending_height))
     }
 
     fn is_interactive(&self) -> bool {
@@ -536,8 +584,7 @@ impl OverlayPlatform for X11Overlay {
 
     fn commit(&mut self) {
         // Convert RGBA to BGRA directly into SHM buffer
-        let shm_slice =
-            unsafe { std::slice::from_raw_parts_mut(self.shm_buffer.ptr, self.shm_buffer.size) };
+        let shm_slice = unsafe { std::slice::from_raw_parts_mut(self.shm_buffer.ptr, self.shm_buffer.size) };
 
         for (i, chunk) in self.pixel_data.chunks(4).enumerate() {
             let offset = i * 4;
@@ -578,8 +625,13 @@ impl OverlayPlatform for X11Overlay {
 
                     if e.detail == 1 {
                         if self.drag_enabled {
-                            if self.is_in_resize_corner(x, y) {
+                            let edges = self.resize_edges_at(x, y);
+                            if self.is_in_interactive_region(x, y) {
+                                self.pending_click = Some((x as f32, y as f32));
+                                self.region_press_held = true;
+                            } else if edges.any() {
                                 self.is_resizing = true;
+                                self.resize_edges = edges;
                                 self.pending_width = self.width;
                                 self.pending_height = self.height;
                                 self.resize_start_x = x;
@@ -597,27 +649,32 @@ impl OverlayPlatform for X11Overlay {
                     }
                 }
                 x11rb::protocol::Event::ButtonRelease(e) if e.detail == 1 => {
+                    self.region_press_held = false;
                     self.is_dragging = false;
                     self.is_resizing = false;
+                    self.hover(self.resize_edges_at(e.event_x as i32, e.event_y as i32));
                 }
                 x11rb::protocol::Event::MotionNotify(e) if !self.click_through => {
                     let x = e.event_x as i32;
                     let y = e.event_y as i32;
 
-                    if !self.is_resizing {
-                        self.in_resize_corner = self.is_in_resize_corner(x, y);
+                    if !self.is_resizing && !self.is_dragging {
+                        self.hover(self.resize_edges_at(x, y));
                     }
 
                     if self.is_dragging {
                         let dx = e.root_x as i32 - self.drag_start_root_x;
                         let dy = e.root_y as i32 - self.drag_start_root_y;
-                        self.set_position(
-                            super::snap_to_grid(self.drag_start_win_x + dx, self.snap_to_grid),
-                            super::snap_to_grid(self.drag_start_win_y + dy, self.snap_to_grid),
+                        let (x, y) = self.snap.position(
+                            self.drag_start_win_x + dx,
+                            self.drag_start_win_y + dy,
+                            self.width,
+                            self.height,
+                            (0, 0),
                         );
+                        self.set_position(x, y);
                     } else if self.is_resizing {
-                        let dx = x - self.resize_start_x;
-                        let dy = y - self.resize_start_y;
+                        let (dx, dy) = self.resize_edges.mask(x - self.resize_start_x, y - self.resize_start_y);
 
                         let raw_w = (self.pending_width as i32 + dx)
                             .clamp(MIN_OVERLAY_SIZE as i32, MAX_OVERLAY_WIDTH as i32)
@@ -625,8 +682,8 @@ impl OverlayPlatform for X11Overlay {
                         let raw_h = (self.pending_height as i32 + dy)
                             .clamp(MIN_OVERLAY_SIZE as i32, MAX_OVERLAY_HEIGHT as i32)
                             as u32;
-                        let snapped_w = super::snap_size_to_grid(raw_w, self.snap_to_grid);
-                        let snapped_h = super::snap_size_to_grid(raw_h, self.snap_to_grid);
+                        let (snapped_w, snapped_h) =
+                            self.snap.size(self.x, self.y, raw_w, raw_h, self.resize_edges, (0, 0));
 
                         if snapped_w != self.width || snapped_h != self.height {
                             self.set_size(snapped_w, snapped_h);
@@ -638,10 +695,8 @@ impl OverlayPlatform for X11Overlay {
                         }
                     }
                 }
-                x11rb::protocol::Event::LeaveNotify(_) => {
-                    if !self.is_resizing {
-                        self.in_resize_corner = false;
-                    }
+                x11rb::protocol::Event::LeaveNotify(_) if !self.is_resizing => {
+                    self.in_resize_corner = false;
                 }
                 x11rb::protocol::Event::DestroyNotify(e) if e.window == self.window => {
                     self.running = false;

@@ -1,0 +1,13 @@
+{
+  "identifier": "com.pdubs.baras.privacy.test20261203",
+  "app": {
+    "windows": [
+      {
+        "height": 750,
+        "label": "main",
+        "width": 1100,
+        "title": "BARAS Privacy Edition v2026.12.3 - Test"
+      }
+    ]
+  }
+}

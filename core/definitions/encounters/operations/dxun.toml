@@ -27,8 +27,12 @@ position = [
 
 [[boss]]
 id = "red"
+parsely_slug = "the-pack-leader"
 name = "Red"
 difficulties = ["story", "veteran", "master"]
+map_pages = [
+    "dxun__ext_jungle.webp",
+]
 
 [[boss.entities]]
 name = "Red"
@@ -151,8 +155,9 @@ can_be_refreshed = true
 
 [[boss]]
 id = "holding_pens"
+parsely_slug = "encounter-one"
 name = "Lights Out"
-has_victory_trigger = true
+hold_combat_until_victory = true
 victory_trigger = { type = "any_of", conditions = [
   { type = "damage_taken", abilities = [
     4258554563264512,
@@ -161,6 +166,11 @@ victory_trigger = { type = "any_of", conditions = [
     4340614208421888,
   ] } },
 ] }
+map_pages = [
+    "dxun__holding_pens_power_shed.webp",
+    "dxun__holding_pens_entrance.webp",
+    "dxun__holding_pens_exterior.webp",
+]
 
 [boss.encounter_trigger]
 type = "threat_modified"
@@ -216,6 +226,7 @@ id = "holding_pens_pursuit_dps"
 name = "Pursuit Droid DPS"
 metric = "damage"               # See metrics below
 enabled = true
+per_occurrence = true
 color = [255, 100, 100, 255]
 columns = "total_per_second"    # See column modes below
 
@@ -301,8 +312,13 @@ countdown_start = 0
 
 [[boss]]
 id = "breach"
+parsely_slug = "encounter-two"
 name = "According To Plan"
 encounter_trigger_fallback_secs = 5.0
+map_pages = [
+    "dxun__holding_pens_security_room.webp",
+    "dxun__holding_pens_exterior.webp",
+]
 
 [boss.encounter_trigger]
 type = "threat_modified"
@@ -337,10 +353,11 @@ can_be_refreshed = true
 
 [[boss]]
 id = "trandos"
+parsely_slug = "mutant-trandoshan-squad"
 name = "Trandoshans"
 difficulties = ["story", "veteran", "master"]
 # NiM: Ultimate Hunter casts Dying Light (effect removed) or player targets loot cache
-has_victory_trigger = true
+hold_combat_until_victory = true
 victory_trigger = { type = "any_of", conditions = [
   { type = "effect_removed", effects = [
     4381085685252434,
@@ -359,6 +376,11 @@ victory_trigger = { type = "any_of", conditions = [
   ] },
 ] }
 victory_trigger_difficulties = ["master"]
+# He stops at 1% and casts Dying Light: the group must outlive the cast
+wipe_revokes_victory = true
+map_pages = [
+    "dxun__int_lab_boss3.webp",
+]
 
 [[boss.entities]]
 name = "Titax"
@@ -644,9 +666,10 @@ difficulties = ["master"]
 
 [[boss]]
 id = "huntmaster"
+parsely_slug = "huntmaster"
 name = "Huntmaster"
 difficulties = ["story", "veteran", "master"]
-has_victory_trigger = true
+hold_combat_until_victory = true
 victory_trigger = { type = "any_of", conditions = [
   { type = "effect_removed", effects = [
     4385986242937128,
@@ -664,7 +687,23 @@ victory_conditions = [
       "shelleigh",
     ] },
   ] },
+  { type = "counter_compare", counter_id = "shelleigh_engaged", operator = "eq", value = 0 },
 ]
+map_pages = [
+    "dxun__int_boss_4_arena.webp",
+]
+
+# Toxic Cloud only lands on players when Shelleigh survives the bird insta-kill. Once it has,
+# the source-less Critical Injury removal is no longer a kill signal (it also fires
+# on player deaths/wipe cleanup) and her logged death is the only victory. The
+# reset on her death reopens the gate for that entity_death branch.
+[[boss.counter]]
+id = "shelleigh_engaged"
+name = "Shelleigh Engaged"
+increment_on = { type = "effect_applied", effects = [
+  4282395926724878,
+], target = "any_player" }
+reset_on = { type = "entity_death", selector = ["Shelleigh"] }
 
 [[boss.counter]]
 id = "huntmaster_adrenaline_rush"
@@ -1015,15 +1054,20 @@ target = "local_player"
 
 [[boss]]
 id = "apex_vanguard"
+parsely_slug = "apex-vanguard"
 name = "Apex Vanguard"
 difficulties = ["story", "veteran", "master"]
 is_final_boss = true
+map_pages = [
+    "dxun__int_gene_forge.webp",
+]
 
 [[boss.entities]]
 name = "Apex Vanguard"
 ids = [4282872668094464, 4350020186800128]
 is_boss = true
 is_kill_target = true
+single_instance = true
 
 [[boss.entities.hp_markers]]
 hp_percent = 5.0
@@ -1123,6 +1167,7 @@ id = "apex_volt_dmg"
 name = "Voltinator Damage"
 metric = "damage_absorbed"
 enabled = true
+per_occurrence = true
 color = [255, 120, 0, 255]
 columns = "per_second_percent"
 

@@ -47,17 +47,6 @@
 }
 
 /* Time axis below the track: start / mid / end */
-.phase-timeline-axis {
-  display: flex;
-  justify-content: space-between;
-  padding: 2px 2px 0;
-  font-size: 10px;
-  line-height: 12px;
-  font-family: var(--font-mono);
-  color: rgba(var(--fg-rgb), 0.5);
-  pointer-events: none;
-}
-
 /* Phase segment blocks */
 .phase-segment {
   position: absolute;
@@ -67,7 +56,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  font-size: 9px;
+  font-size: 0.6875rem;
   color: rgba(var(--fg-rgb), 0.8);
   overflow: hidden;
   white-space: nowrap;
@@ -95,7 +84,7 @@
 /* Phase time marker (start time) */
 .phase-time {
   font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 0.6875rem;
   opacity: 0.7;
 }
 
@@ -130,9 +119,17 @@
 /* Controls row: range inputs + phase chips inline */
 .phase-timeline-controls {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--space-sm);
   padding-top: 4px;
+}
+
+.phase-timeline-controls-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
   flex-wrap: wrap;
 }
 
@@ -188,7 +185,7 @@
 
 .phase-timeline-range-separator {
   color: var(--text-disabled);
-  font-size: 10px;
+  font-size: 0.6875rem;
 }
 
 /* Reset: ghost icon inside the pill, turns red on hover */
@@ -199,7 +196,7 @@
   height: 18px;
   margin-left: 2px;
   padding: 0;
-  font-size: 10px;
+  font-size: 0.6875rem;
   line-height: 1;
   color: var(--text-muted);
   background: transparent;
@@ -230,9 +227,9 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 20px;
+  height: 1.25rem;
   padding: 0 8px 0 6px;
-  font-size: 10px;
+  font-size: 0.75rem;
   font-weight: 500;
   color: var(--text-secondary);
   background: color-mix(in srgb, var(--chip) 12%, transparent);
@@ -292,7 +289,7 @@
 }
 
 .selected-entity-indicator i {
-  font-size: 10px;
+  font-size: 0.6875rem;
   opacity: 0.7;
 }
 
@@ -332,8 +329,8 @@
   border: 1px solid currentColor;
 }
 
-.enc-strip-result.kill { color: var(--lt-green, #2ecc71); }
-.enc-strip-result.wipe { color: var(--lt-red, #e74c3c); }
+.enc-strip-result.kill { color: var(--text-green); }
+.enc-strip-result.wipe { color: var(--text-red); }
 
 .enc-strip-meta {
   display: flex;
@@ -401,7 +398,7 @@
 
 .entity-picker-caret {
   margin-left: 2px;
-  font-size: 9px;
+  font-size: 0.6875rem;
   opacity: 0.6;
 }
 
@@ -458,11 +455,11 @@
   color: var(--text-muted);
   font-size: 1em;
   cursor: pointer;
-  transition: background 0.1s, color 0.1s, transform 0.1s;
+  transition: background var(--transition-fast), color var(--transition-fast), transform var(--transition-fast);
 }
 
 .entity-caret i {
-  transition: transform 0.15s;
+  transition: transform var(--transition-normal);
 }
 
 .entity-caret.expanded i {
@@ -524,11 +521,19 @@
   display: flex;
   align-items: center;
   gap: var(--space-sm);
-  font-size: 11px;
+  font-size: 0.75rem;
 }
 
 .breakdown-label {
   color: var(--text-muted);
+}
+
+.showing-source {
+  margin-right: var(--space-md);
+}
+
+.showing-source strong {
+  color: var(--text-primary);
 }
 
 .breakdown-options {
@@ -568,7 +573,7 @@
 }
 
 .breakdown-option.nested {
-  font-size: 10px;
+  font-size: 0.75rem;
   padding: 2px 6px;
 }
 
@@ -602,7 +607,11 @@
 .tab-content-area {
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  overflow-x: auto;
+  /* Always scroll vertically, so the scrollbar's width is always taken: content
+     (table columns) doesn't reflow sideways as its height crosses the viewport.
+     scrollbar-gutter: stable would be the quiet way, but WebKitGTK ignores it */
+  overflow-y: scroll;
   display: flex;
   flex-direction: column;
 }
@@ -653,6 +662,38 @@
   border-radius: 2px 2px 0 0;
 }
 
+/* Data Explorer views: natural width from the left, in three groups
+   (summary, breakdowns, tools) rather than stretched across the panel */
+/* Wraps to a second row rather than clipping the last views off a narrow window */
+.explorer-views {
+  flex-wrap: wrap;
+}
+
+.explorer-views .data-tab {
+  flex: 0 0 auto;
+  padding: 9px 14px;
+}
+
+.explorer-views .data-tab:not(.active):not(:hover) {
+  color: var(--text-tertiary);
+}
+
+.explorer-views .data-tab:nth-child(3),
+.explorer-views .data-tab:nth-child(7) {
+  margin-left: 17px;
+}
+
+.explorer-views .data-tab:nth-child(3)::before,
+.explorer-views .data-tab:nth-child(7)::before {
+  content: "";
+  position: absolute;
+  left: -9px;
+  top: 28%;
+  bottom: 28%;
+  width: 1px;
+  background: var(--border-medium);
+}
+
 /* Tab-specific accent colors */
 .data-tab:nth-child(1).active::after {
   background: var(--accent-gold);
@@ -685,12 +726,12 @@
 
 .overview-column {
   flex: 1;
-  min-width: 300px;
+  min-width: 18.75rem;
   overflow-x: auto;
 }
 
 .overview-column-header {
-  font-size: 11px;
+  font-size: 0.75rem;
   font-weight: 500;
   color: var(--text-tertiary);
   text-transform: uppercase;
@@ -701,8 +742,15 @@
   gap: 5px;
 }
 
+/* Side by side, each half fills its column: several challenge cards wrap
+   within theirs. Alone, a section keeps its reading width. */
+.overview-column:not(:only-child) .npc-health-box,
+.overview-column:not(:only-child) .challenge-card {
+  max-width: none;
+}
+
 .overview-column-header i {
-  font-size: 10px;
+  font-size: 0.6875rem;
 }
 
 /* ─────────────────────────────────────────────────────────────────────────────
@@ -711,17 +759,34 @@
 
 /* The table sits in its own card, like the timeline and challenge cards */
 .npc-health-box {
-  max-width: 650px;
+  max-width: 40.625rem;
   overflow: hidden;
   background: var(--well-bg);
   border: 1px solid var(--border-light);
   border-radius: var(--radius-md);
 }
 
+/* Fixed layout: number columns sized for their widest formatted value
+   ("123.45M", "100.0%"); the name takes the rest and truncates */
 .npc-health-table {
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: var(--table-font-size);
   width: 100%;
+  table-layout: fixed;
+}
+
+.npc-health-table thead th.num {
+  width: 5.25rem;
+}
+
+.npc-health-table thead th.num:last-child {
+  width: 4.5rem;
+}
+
+.npc-health-table td:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .npc-health-table tbody tr:last-child td {
@@ -733,7 +798,7 @@
   text-align: left;
   font-weight: 600;
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: 0.75rem;
   text-transform: uppercase;
   letter-spacing: 0.5px;
   border-bottom: 2px solid var(--border-subtle);
@@ -745,7 +810,7 @@
 }
 
 .npc-health-table .npc-row td {
-  padding: 6px 10px;
+  padding: calc(6px * var(--row-k)) 10px;
   border-bottom: 1px solid var(--border-subtle);
   text-align: left;
 }
@@ -760,17 +825,17 @@
 }
 
 .npc-health-table .npc-row.dead .npc-hp-dead {
-  color: var(--lt-red, #e74c3c);
-  font-size: 11px;
+  color: var(--text-red);
+  font-size: 0.75rem;
 }
 
 .npc-health-table .npc-row.dead .npc-hp-dead i {
-  font-size: 10px;
+  font-size: 0.6875rem;
   margin-right: 3px;
 }
 
 .npc-health-table .npc-row.alive td.num {
-  color: var(--lt-orange, #e67e22);
+  color: var(--text-orange);
 }
 
 .npc-health-table tbody tr:hover {
@@ -818,7 +883,7 @@
   width: 20px;
   height: 20px;
   margin-right: 6px;
-  font-size: 11px;
+  font-size: 0.75rem;
   color: var(--text-secondary);
   background: rgba(var(--fg-rgb), 0.06);
   border-radius: var(--radius-sm, 3px);
@@ -852,18 +917,18 @@
 
 .npc-seen-time {
   color: var(--text-tertiary);
-  font-size: 11px;
+  font-size: 0.75rem;
   margin-left: 3px;
 }
 
 .npc-death-time {
-  color: var(--lt-red, #e74c3c);
-  font-size: 11px;
+  color: var(--text-red);
+  font-size: 0.75rem;
   margin-left: 5px;
 }
 
 .npc-death-time i {
-  font-size: 9px;
+  font-size: 0.6875rem;
 }
 
 /* ─────────────────────────────────────────────────────────────────────────────
@@ -883,6 +948,64 @@
   flex-shrink: 0;
 }
 
+/* Anchors the column menu, which can't live inside the scrolling box */
+.overview-table-wrap {
+  position: relative;
+}
+
+/* Columns button in the Name header cell */
+.overview-columns-btn {
+  margin-left: 0.6em;
+  padding: 0.15em 0.35em;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.overview-columns-list {
+  top: 30px;
+  left: 8px;
+  max-height: 70vh;
+  overflow-y: auto;
+  white-space: nowrap;
+}
+
+.overview-columns-row {
+  display: flex;
+  align-items: center;
+  gap: 0.15em;
+}
+
+.overview-columns-row .nav-menu-item {
+  flex: 1;
+}
+
+.overview-columns-desc {
+  margin-left: auto;
+  padding-left: 1.5em;
+  color: var(--text-muted);
+  font-size: 0.85em;
+}
+
+.overview-columns-move {
+  padding: 0.3em 0.5em;
+  background: none;
+  border: none;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  font-size: 0.8em;
+  cursor: pointer;
+}
+
+.overview-columns-move:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: var(--blue-alpha-8);
+}
+
+.overview-columns-move:disabled {
+  opacity: 0.25;
+  cursor: default;
+}
+
 /* Card around the table; it scrolls sideways itself when the columns overflow */
 .overview-table-box {
   overflow-x: auto;
@@ -900,6 +1023,41 @@
   border-radius: var(--radius-md);
 }
 
+/* Dummy parse: GCD stat cards (2x2) beside the interval density */
+.dummy-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+}
+
+/* Always 2×2 (no 3+1 orphan), cards share the chart's height with the value centered */
+.dummy-summary > .history-cards {
+  flex: 1 1 17.5rem;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  container-type: inline-size;
+}
+
+.dummy-summary > .history-cards > .history-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+}
+
+/* The value grows with the card so wide cards don't look empty */
+.dummy-summary > .history-cards .v {
+  font-size: clamp(1.6em, 7cqi, 2.4em);
+  /* Unitless, so the line box scales with the grown font and overflow: hidden doesn't clip the glyph tops */
+  line-height: 1.2;
+}
+
+.dummy-summary > .overview-chart-box {
+  flex: 2 1 22.5rem;
+  min-width: 0;
+  margin-top: 0;
+}
+
 .overview-chart-header {
   display: flex;
   flex-wrap: wrap;
@@ -910,7 +1068,14 @@
 
 .overview-chart-note {
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: 0.75rem;
+}
+
+.overview-chart-ability {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  font-weight: 600;
 }
 
 .overview-chart {
@@ -928,7 +1093,15 @@
 .overview-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12px;
+  /* Column widths come from the <colgroup> (name, death, num columns) only;
+     the table grows past 100% and the box scrolls when they don't fit */
+  table-layout: fixed;
+  font-size: var(--table-font-size);
+}
+
+/* Widest compact value ("123.45M") in the numbers font, plus cell padding */
+.overview-table col.num-col {
+  width: 4.75rem;
 }
 
 .overview-table tbody tr:last-child td {
@@ -937,7 +1110,7 @@
 
 .overview-table th,
 .overview-table td {
-  padding: 6px 8px;
+  padding: calc(6px * var(--row-k)) 8px;
   text-align: left;
   border-bottom: 1px solid var(--border-subtle);
 }
@@ -948,18 +1121,8 @@
   white-space: nowrap;
 }
 
-.overview-table th.section-header {
-  text-align: center;
-  border-bottom: 2px solid var(--border-subtle);
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-}
-
 .overview-table tr.sub-header th {
-  font-size: 10px;
-  font-weight: 500;
-  color: var(--text-muted);
+  border-bottom: 2px solid var(--border-subtle);
 }
 
 .overview-table tr.sub-header th.sortable {
@@ -978,21 +1141,34 @@
 .overview-table .name-col {
   font-weight: 500;
   color: var(--text-primary);
-  min-width: 120px;
+  /* Fixed, so long names truncate instead of widening the column or wrapping */
+  width: 11.875rem;
+  min-width: 11.875rem;
+  max-width: 11.875rem;
 }
 
+/* The header's weight, not the name cells' */
 .overview-table th.name-col {
-  text-transform: uppercase;
-  font-size: 11px;
-  letter-spacing: 0.5px;
-  border-bottom: 2px solid var(--border-subtle);
+  font-weight: 600;
 }
 
 .overview-table .name-with-icon {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 14px;
+  font-size: inherit;
+  min-width: 0;
+  /* Clamp the name's min-content so a long name can't widen the column
+     (cells ignore max-width); 190px column minus 16px padding */
+  max-width: 10.875rem;
+}
+
+.overview-table .name-text,
+.analysis-table .name-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .overview-table .class-icon {
@@ -1004,7 +1180,8 @@
 /* Class icon colors defined in styles.css */
 
 /* Role icons */
-.overview-table .role-icon {
+.overview-table .role-icon,
+.analysis-table .role-icon {
   width: 16px;
   height: 16px;
   flex-shrink: 0;
@@ -1012,25 +1189,89 @@
 
 .overview-table .num {
   text-align: right;
-  font-size: 14px;
-  font-family: var(--font-mono);
+}
+
+/* Parsely percentile: a pill in a fixed slot right after the value, so the
+   values in a rated column stay right-aligned with each other */
+.overview-table td.num {
+  position: relative;
+}
+
+.overview-table col.num-col.rated {
+  width: 6.625rem;
+}
+
+.overview-table th.rated,
+.overview-table td.rated {
+  padding-right: 38px;
+}
+
+.overview-table .pct-badge {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.pct-badge {
+  width: 1.625rem;
+  padding: 1px 0;
+  border-radius: 3px;
+  text-align: center;
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 14px;
+  color: var(--text-muted);
+  background: color-mix(in srgb, currentColor 16%, transparent);
+}
+
+.pct-badge.p25 { color: var(--text-green); }
+.pct-badge.p50 { color: var(--swtor-blue); }
+.pct-badge.p75 { color: var(--text-violet); }
+.pct-badge.p95 { color: var(--swtor-orange); }
+.pct-badge.p100 { color: var(--text-gold); }
+
+/* Why percentiles are missing or old (Parsely unreachable) */
+/* Sidebar "Percentiles" toggle off: the badges and their notes are not drawn */
+.hide-percentiles .pct-badge,
+.hide-percentiles .overview-ratings-note {
+  display: none;
+}
+
+.overview-ratings-note {
+  margin: 4px 2px 0;
+  font-size: 0.75rem;
+  color: var(--text-muted);
 }
 
 /* Color-coded columns */
 .overview-table .dmg {
-  color: var(--lt-red, hsl(0, 70%, 65%));
+  --group: var(--metric-damage);
 }
 .overview-table .threat {
-  color: var(--text-violet);
+  --group: var(--metric-threat);
 }
 .overview-table .taken {
-  color: var(--lt-orange, hsl(30, 70%, 60%));
+  --group: var(--metric-taken);
 }
 .overview-table .heal {
-  color: var(--lt-green, hsl(120, 50%, 60%));
+  --group: var(--metric-healing);
 }
 .overview-table .shield {
-  color: var(--lt-cyan, hsl(190, 70%, 55%));
+  --group: var(--metric-shield);
+}
+
+/* Rates (DPS, EHPS, DTPS…) keep the full group colour; totals, percentages
+   and counts keep a hint of it, so the eye lands on what is compared */
+.overview-table .num {
+  color: var(--group, inherit);
+}
+.overview-table .num.sub {
+  color: color-mix(in srgb, var(--group, var(--text-primary)) 45%, var(--text-muted));
+}
+/* A zero is the absence of a value: let it recede */
+.overview-table tbody .num.zero {
+  color: var(--text-disabled);
 }
 
 /* Totals row styling */
@@ -1052,12 +1293,21 @@
    Deaths column (overview table)
    ───────────────────────────────────────────────────────────────────────────── */
 
+/* The badge has a fixed width (fits "12:34") and the column is that plus the
+   cell padding, so the column is the same width with or without a death */
+.overview-table {
+  --death-badge-w: 4.25rem;
+}
+
 .overview-table .death-col {
-  min-width: 52px;
+  width: calc(var(--death-badge-w) + 1rem);
   white-space: nowrap;
+  line-height: 0; /* no text strut: the badge alone sets the line box */
+  padding-top: 0;
+  padding-bottom: 0;
   text-align: left;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 0.75rem;
   color: var(--text-muted);
 }
 
@@ -1068,8 +1318,16 @@
 .overview-table .death-badge {
   display: inline-flex;
   align-items: center;
+  vertical-align: middle;
   gap: 5px;
-  padding: 2px 7px;
+  /* Fixed height; its cell drops the vertical padding instead, so the badge
+     (22px) stays under the number cells' height (16px line + 12px padding) */
+  height: 1.375rem;
+  width: var(--death-badge-w);
+  justify-content: center;
+  overflow: hidden;
+  line-height: 1;
+  padding: 0 6px;
   font: inherit;
   color: var(--text-secondary);
   background: rgba(var(--fg-rgb), 0.05);
@@ -1080,7 +1338,7 @@
 }
 
 .overview-table .death-badge i {
-  font-size: 10px;
+  font-size: 0.6875rem;
   color: var(--text-muted);
 }
 
@@ -1092,31 +1350,71 @@
 
 /* PvP: the local player landed a killing blow on this player */
 .overview-table .death-col.local-kill .death-badge {
-  border-color: color-mix(in srgb, var(--lt-green, #4caf50) 55%, transparent);
+  border-color: color-mix(in srgb, var(--text-green) 55%, transparent);
 }
 
 /* ─────────────────────────────────────────────────────────────────────────────
    Death Recap Modal
    ───────────────────────────────────────────────────────────────────────────── */
 
-/* Positioning and slide-in come from .drawer; the body scrolls under the header */
-.death-recap-drawer {
-  width: min(760px, 92vw);
-  outline: none;
+/* Docks at the right of .data-explorer (its containing block) and overlays it,
+   like .editor-drawer; the body scrolls under the header */
+.data-explorer {
+  position: relative;
+  overflow: clip;
 }
 
+.death-recap-drawer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 50;
+  width: min(47.5rem, 92vw);
+  max-width: 94%;
+  box-sizing: border-box;
+  padding: 1em;
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  background: var(--bg-mid);
+  border-left: 1px solid var(--border-accent-strong);
+  border-radius: 0 var(--radius-xl) var(--radius-xl) 0;
+  box-shadow: -10px 0 30px rgba(0, 0, 0, 0.5);
+  outline: none;
+  animation: settings-drawer-in 0.18s ease-out;
+}
+
+/* Fullscreen analysis is fixed over the window: follow it there and stay on top */
+.data-explorer:has(.data-panel.fullscreen) > .death-recap-drawer {
+  position: fixed;
+  z-index: 1001;
+  border-radius: 0;
+}
+
+/* Scrolls as a whole only once the lists inside are down to their minimums */
 .death-recap-body {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
+  overflow-y: auto;
 }
 
 .recap-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: var(--space-xs) var(--space-sm);
   margin-bottom: var(--space-sm);
+}
+
+.recap-header-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  margin-left: auto;
 }
 
 .recap-header h3 {
@@ -1128,7 +1426,7 @@
 }
 
 .recap-header-skull {
-  color: var(--lt-red, #e74c3c);
+  color: var(--text-red);
   font-size: 16px;
 }
 
@@ -1146,7 +1444,6 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-right: auto;
 }
 
 .recap-nav .btn {
@@ -1175,7 +1472,7 @@
   background: var(--blue-alpha-10, rgba(74, 158, 255, 0.1));
   border: 1px solid var(--blue-alpha-20, rgba(74, 158, 255, 0.2));
   color: var(--swtor-blue);
-  font-size: 11px;
+  font-size: 0.75rem;
   font-weight: 500;
 }
 
@@ -1192,8 +1489,10 @@
   gap: var(--space-sm);
 }
 
-/* In the drawer nothing scrolls but the ledger: it takes the height left over,
-   so the footer button stays in view at any drawer size */
+/* In the drawer the effects and the ledger share the leftover height: the
+   effects take their rows up to half of it, the ledger the rest, each
+   scrolling inside. At their minimums the content overflows and the body
+   scrolls instead. */
 .death-recap-body .recap-content {
   flex: 1;
   min-height: 0;
@@ -1203,14 +1502,27 @@
   flex-shrink: 0;
 }
 
-/* Sized to its rows; shrinks (and scrolls) only when the drawer is too short */
-.death-recap-body .recap-content > .recap-ledger-wrap {
-  flex: 0 1 auto;
-  min-height: 6em;
+.recap-split {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.death-recap-body .recap-content > .recap-split {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.death-recap-body .recap-split > .recap-effects-wrap,
+.death-recap-body .recap-split > .recap-ledger-wrap {
   display: flex;
   flex-direction: column;
 }
+.death-recap-body .recap-split > .recap-effects-wrap { flex: 0 1 auto; max-height: 50%; min-height: 9em; }
+.death-recap-body .recap-split > .recap-effects-wrap.few { flex-shrink: 0; max-height: none; min-height: 0; }
+.death-recap-body .recap-split > .recap-ledger-wrap { flex: 1 1 0; min-height: 12em; }
 
+.death-recap-body .recap-effects,
 .death-recap-body .recap-ledger {
   flex: 0 1 auto;
   min-height: 0;
@@ -1228,7 +1540,7 @@
 .recap-verdict-ability { font-weight: 600; color: var(--text-primary); }
 .recap-verdict-source { color: var(--text-tertiary); }
 .recap-verdict-dmg { color: var(--swtor-red); font-weight: 600; }
-.recap-verdict-overkill { color: var(--text-muted); font-size: 11px; }
+.recap-verdict-overkill { color: var(--text-muted); font-size: 0.75rem; }
 
 .recap-stats {
   display: flex;
@@ -1238,7 +1550,7 @@
 
 .recap-stat {
   flex: 1;
-  min-width: 90px;
+  min-width: 5.625rem;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1256,7 +1568,7 @@
 }
 
 .recap-stat-label {
-  font-size: 10px;
+  font-size: 0.75rem;
   color: var(--text-muted);
   text-transform: uppercase;
   letter-spacing: 0.03em;
@@ -1277,7 +1589,7 @@
 .spark-axis-label {
   position: absolute;
   left: 6px;
-  font-size: 9px;
+  font-size: 0.6875rem;
   color: var(--text-muted);
   font-family: var(--font-mono);
   pointer-events: none;
@@ -1297,7 +1609,7 @@
   position: relative;
   height: 1.4em;
   margin-top: 2px;
-  font-size: 10px;
+  font-size: 0.75rem;
   color: var(--text-muted);
   font-family: var(--font-mono);
 }
@@ -1322,14 +1634,7 @@
   stroke-width: 1;
 }
 
-.recap-tables {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: var(--space-sm);
-  align-items: start;
-}
-
-.recap-table-wrap h5,
+.recap-tables-head,
 .recap-ledger-head {
   display: flex;
   align-items: center;
@@ -1338,9 +1643,41 @@
   margin: var(--space-xs) 0 var(--space-sm);
 }
 
+.recap-defensives {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-sm);
+  flex-shrink: 0;
+}
+
+.recap-defensive {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: 2px var(--space-sm) 2px var(--space-xs);
+  background: var(--well-bg);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+}
+
+.recap-defensive-ago {
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+}
+
+.recap-defensives-none {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.recap-tables h5,
+.recap-defensives h5,
+.recap-effects-wrap h5,
 .recap-ledger-wrap h5 {
   margin: 0;
-  font-size: 11px;
+  font-size: 0.75rem;
   font-weight: 500;
   color: var(--text-tertiary);
   text-transform: uppercase;
@@ -1349,9 +1686,12 @@
 
 .recap-table {
   width: 100%;
+  /* Number columns sized for their header or widest value ("123.45K");
+     the name column takes the rest and truncates */
+  table-layout: fixed;
   border-collapse: separate;
   border-spacing: 0;
-  font-size: 11px;
+  font-size: 0.75rem;
   background: var(--well-bg);
   border: 1px solid var(--border-light);
   border-radius: var(--radius-md);
@@ -1361,9 +1701,9 @@
 .recap-table th {
   text-align: right;
   padding: 5px 6px;
-  background: var(--bg-dark);
+  background: var(--table-head-bg);
   color: var(--text-secondary);
-  font-size: 10px;
+  font-size: 0.75rem;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.5px;
@@ -1373,7 +1713,7 @@
 
 .recap-table td {
   text-align: right;
-  padding: 4px 6px;
+  padding: calc(4px * var(--row-k)) 6px;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   border-bottom: 1px solid var(--border-subtle);
@@ -1389,6 +1729,22 @@
   font-family: var(--font-family);
 }
 
+/* The name column takes the leftover width and truncates; numbers never wrap */
+.recap-table th,
+.recap-table td {
+  white-space: nowrap;
+}
+
+.recap-table td:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.recap-table th.col-count { width: 3rem; }
+.recap-table th.col-val { width: 3.75rem; }
+.recap-table th.col-wide { width: 5rem; }
+.recap-table th.col-type { width: 4.5rem; }
+
 .recap-ability {
   color: var(--text-primary);
   font-weight: 500;
@@ -1396,7 +1752,7 @@
 
 .recap-source {
   color: var(--text-muted);
-  font-size: 10px;
+  font-size: 0.75rem;
 }
 
 .recap-row-source {
@@ -1411,11 +1767,11 @@
   width: 10px;
   margin-right: 4px;
   color: var(--text-muted);
-  font-size: 10px;
+  font-size: 0.6875rem;
 }
 
 .recap-row-ability td {
-  font-size: 10px;
+  font-size: 0.75rem;
   color: var(--text-secondary);
   background: rgba(0, 0, 0, calc(0.12 * var(--recess-k)));
 }
@@ -1424,10 +1780,22 @@
   padding-left: 20px;
 }
 
+/* Icons sit inline with the (truncating) name text */
+.recap-table td :is(.ledger-ability-icon, .recap-source-icon, .ledger-icon) {
+  display: inline-block;
+  vertical-align: middle;
+  margin-right: 5px;
+}
+
+.recap-table .recap-source-icon {
+  width: 16px;
+  height: 16px;
+}
+
 .recap-empty {
   padding: var(--space-sm);
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: 0.75rem;
   font-style: italic;
 }
 
@@ -1438,12 +1806,70 @@
   background: var(--well-bg);
 }
 
+/* Effects on the player: ledger-style rows, each with a bar over the recap window */
+.recap-effects {
+  max-height: 11.875rem;
+  overflow-y: auto;
+  background: var(--well-bg);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+}
+
+.effect-row .ledger-ability { flex: 1 1 45%; }
+.effect-stacks { color: var(--text-secondary); font-family: var(--font-mono); }
+
+.effect-track {
+  position: relative;
+  flex: 1 1 55%;
+  height: 6px;
+  background: hsla(0, 0%, 50%, 0.18);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.effect-seg {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  min-width: 2px;
+  background: var(--color-success);
+  opacity: 0.7;
+  border-radius: 3px;
+}
+.effect-seg.from-before { border-top-left-radius: 0; border-bottom-left-radius: 0; }
+
+/* Stacking effects: a taller bar cut at each stack change, the count inside */
+.effect-track.stacked { height: 13px; }
+.effect-track.stacked .effect-seg {
+  border-radius: 2px;
+  box-shadow: inset 1px 0 0 var(--well-bg);
+  overflow: hidden;
+  color: #fff;
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  line-height: 13px;
+  text-align: center;
+  opacity: 0.9;
+}
+.effect-row.enemy .effect-seg { background: var(--swtor-red); opacity: 0.85; }
+
+.effect-when {
+  width: 4.875rem;
+  flex-shrink: 0;
+  text-align: right;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
 .ledger-row {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 3px 8px;
-  font-size: 11px;
+  font-size: 0.75rem;
   border-bottom: 1px solid var(--border-subtle);
 }
 
@@ -1451,7 +1877,7 @@
 .ledger-row:hover { background: rgba(var(--fg-rgb), 0.04); }
 
 .ledger-time {
-  width: 44px;
+  width: 2.75rem;
   flex-shrink: 0;
   color: var(--text-muted);
   font-family: var(--font-mono);
@@ -1462,7 +1888,7 @@
   width: 14px;
   flex-shrink: 0;
   text-align: center;
-  font-size: 10px;
+  font-size: 0.6875rem;
 }
 
 .ledger-ability-icon {
@@ -1490,7 +1916,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  width: 92px;
+  width: 5.75rem;
   flex-shrink: 0;
 }
 
@@ -1510,21 +1936,11 @@
 }
 
 .ledger-hp-label {
-  width: 32px;
+  width: 2rem;
   text-align: right;
   color: var(--text-muted);
   font-family: var(--font-mono);
-  font-size: 10px;
-}
-
-.recap-footer {
-  flex-shrink: 0;
-  margin-top: var(--space-sm);
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-sm);
-  justify-content: flex-end;
-  align-items: center;
+  font-size: 0.75rem;
 }
 
 /* ─────────────────────────────────────────────────────────────────────────────
@@ -1539,6 +1955,7 @@
   flex-direction: column;
   gap: var(--space-sm);
   overflow: hidden;
+  container-type: inline-size;
 }
 
 /* Horizontal split: charts on the left, effects panel on the right */
@@ -1579,16 +1996,16 @@
 }
 
 .toggle-dps {
-  color: var(--lt-red, #e74c3c);
+  color: var(--text-red);
 }
 .toggle-hps {
-  color: var(--lt-green, #2ecc71);
+  color: var(--text-green);
 }
 .toggle-dtps {
-  color: var(--lt-orange, #e67e22);
+  color: var(--text-orange);
 }
 .toggle-hp {
-  color: var(--lt-yellow, #f1c40f);
+  color: var(--text-yellow);
 }
 
 /* Charts area — takes up available space in the left column */
@@ -1614,6 +2031,29 @@
   pointer-events: none;
 }
 
+/* Spinners only appear once a load has run long enough to be worth showing,
+   so quick loads don't blink one in and out */
+.charts-loading,
+.effects-loading,
+.loading-late {
+  opacity: 0;
+  animation: spinner-late 0s linear 0.3s forwards;
+}
+
+@keyframes spinner-late {
+  to { opacity: 1; }
+}
+
+/* Rows of the previous selection, held while the next ones load */
+.effect-table-wrapper {
+  transition: opacity var(--transition-normal);
+}
+
+.effect-table-wrapper.stale {
+  opacity: 0.5;
+  transition-delay: 0.3s;
+}
+
 .effects-loading {
   display: flex;
   justify-content: center;
@@ -1630,6 +2070,8 @@
   flex: 1;
   display: flex;
   min-height: 150px;
+  /* Charts share the column but never stretch past a readable height when others are off */
+  max-height: 22rem;
 }
 
 .chart-container {
@@ -1640,6 +2082,17 @@
   background: var(--chart-bg);
   border: 1px solid var(--border-light);
   border-radius: var(--radius-md);
+}
+
+/* Plot of the previous selection, held dimmed while the next one loads
+   (same timing as the effects table: quick loads never dim) */
+.chart-container > div:first-child {
+  transition: opacity var(--transition-normal);
+}
+
+.chart-slot.stale .chart-container > div:first-child {
+  opacity: 0.5;
+  transition-delay: 0.3s;
 }
 
 /* Empty chart state */
@@ -1659,12 +2112,31 @@
 /* ── Right column: effects panel ────────────────────────────────────────── */
 
 .effects-panel {
-  width: 325px;
-  min-width: 280px;
+  width: 20.3125rem;
+  min-width: 17.5rem;
   display: flex;
   flex-direction: column;
   gap: var(--space-sm);
   overflow: hidden;
+}
+
+/* Too narrow for readable charts (about 26rem) beside the effects panel:
+   the panel goes under them and the view scrolls. Must follow the base
+   .charts-layout / .effects-panel rules, which would otherwise win */
+@container (max-width: 47rem) {
+  .charts-layout {
+    flex-direction: column;
+    overflow-y: auto;
+  }
+  .charts-layout > .charts-column,
+  .charts-layout > .effects-panel {
+    flex: 0 0 auto;
+    width: auto;
+    min-width: 0;
+    /* Grows to its content downward; sideways it still clips */
+    overflow-x: clip;
+    overflow-y: visible;
+  }
 }
 
 /* Source filter (All / Self / Player / NPC) */
@@ -1686,16 +2158,25 @@
 
 .effects-section h4 {
   margin: 0 0 var(--space-xs) 0;
-  font-size: 11px;
+  font-size: 0.75rem;
   text-transform: uppercase;
   color: var(--text-muted);
   letter-spacing: 0.5px;
   flex-shrink: 0;
 }
 
+.effects-section h4 .filter-pills {
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+.effects-section h4 .filter-pills + .filter-pills {
+  margin-left: var(--space-xs);
+}
+
 .effects-empty {
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: 0.75rem;
   font-style: italic;
   padding: var(--space-xs);
 }
@@ -1716,24 +2197,26 @@
   width: 100%;
   table-layout: fixed;
   border-collapse: collapse;
-  font-size: 11px;
+  font-size: 0.75rem;
 }
 
+/* Sized to fit the header with its sort arrow ("UPTIME ▼"), which never
+   wraps: the header keeps one height whichever column is sorted */
 .effect-table .col-apps {
-  width: 46px;
+  width: 3.5rem;
 }
 
 .effect-table .col-uptime {
-  width: 58px;
+  width: 4.375rem;
 }
 
 .effect-table .col-pct {
-  width: 56px;
+  width: 3.5rem;
 }
 
 .effect-table th,
 .effect-table td {
-  padding: 4px 6px;
+  padding: calc(4px * var(--row-k)) 6px;
   text-align: left;
 }
 
@@ -1743,9 +2226,10 @@
 }
 
 .effect-table th {
+  white-space: nowrap;
   font-weight: 600;
   color: var(--text-muted);
-  font-size: 10px;
+  font-size: 0.75rem;
   text-transform: uppercase;
   background: var(--bg-deep);
   position: sticky;
@@ -1764,7 +2248,6 @@
 .effect-table th.num,
 .effect-table td.num {
   text-align: right;
-  font-family: var(--font-mono);
 }
 
 .effect-table tbody tr {
@@ -1847,7 +2330,7 @@
 }
 
 .log-filter-group {
-  flex: 1 1 560px;
+  flex: 1 1 35rem;
 }
 
 .log-tools-group {
@@ -1879,9 +2362,9 @@
   border-radius: var(--radius-sm);
   color: var(--text-primary);
   font-size: 12px;
-  flex: 0 1 180px;
-  min-width: 110px;
-  max-width: 180px;
+  flex: 0 1 11.25rem;
+  min-width: 6.875rem;
+  max-width: 11.25rem;
   text-overflow: ellipsis;
 }
 
@@ -1897,9 +2380,15 @@
   border-radius: var(--radius-sm);
   color: var(--text-primary);
   font-size: 12px;
-  flex: 1 1 160px;
-  min-width: 120px;
-  max-width: 280px;
+  flex: 1 1 10rem;
+  min-width: 7.5rem;
+  max-width: 17.5rem;
+}
+
+/* Over the ability table: room for its placeholder */
+.ability-filter {
+  flex-basis: 18rem;
+  max-width: 22rem;
 }
 
 .log-search:focus {
@@ -1913,17 +2402,25 @@
 
 .log-count {
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: 0.75rem;
   min-width: 8ch;
   text-align: right;
 }
 
 /* Table container */
+/* One column as wide as the header's cells (never narrower than the box):
+   the header and the virtual rows share it, and columns that do not fit
+   scroll sideways instead of being cut */
 .log-table-container {
   flex: 1;
-  overflow-y: auto;
-  overflow-x: hidden;
+  display: grid;
+  grid-template-columns: minmax(100%, max-content);
+  align-content: start;
+  overflow: auto;
   min-height: 0;
+  /* The sticky header's z-index only has to beat the rows under it: kept
+     inside this box, it can no longer paint over a drawer or menu above the log */
+  isolation: isolate;
 }
 
 /* Header row — sticky inside scroll container, GPU-composited to prevent jitter */
@@ -1931,10 +2428,10 @@
   display: flex;
   position: sticky;
   top: 0;
-  z-index: 100;
+  z-index: 2;
   background: var(--bg-deep);
   border-bottom: 2px solid var(--border-subtle);
-  font-size: 10px;
+  font-size: 0.75rem;
   font-weight: 600;
   text-transform: uppercase;
   color: var(--text-muted);
@@ -1976,7 +2473,7 @@
   height: 24px;
   align-items: center;
   border-bottom: 1px solid var(--border-subtle);
-  font-size: 11px;
+  font-size: 0.75rem;
   font-family: var(--font-mono);
 }
 
@@ -2028,7 +2525,7 @@
 }
 .log-type {
   flex-shrink: 0;
-  font-size: 10px;
+  font-size: 0.75rem;
 }
 .log-target {
   flex-shrink: 0;
@@ -2075,24 +2572,24 @@
 
 /* Effect type colors */
 .log-apply {
-  color: var(--lt-green, hsl(120, 50%, 50%));
+  color: var(--text-green);
 }
 .log-type-damage {
-  color: var(--lt-orange, hsl(30, 90%, 55%));
+  color: var(--text-orange);
 }
 .log-remove {
-  color: var(--lt-red, hsl(0, 50%, 60%));
+  color: var(--text-red);
 }
 .log-event {
-  color: var(--lt-cyan, hsl(200, 50%, 60%));
+  color: var(--text-cyan);
 }
 
 /* Row type colors */
 .log-damage .log-value {
-  color: var(--lt-red, hsl(0, 70%, 60%));
+  color: var(--text-red);
 }
 .log-heal .log-value {
-  color: var(--lt-green, hsl(120, 70%, 50%));
+  color: var(--text-green);
 }
 .log-crit .log-value {
   font-weight: 700;
@@ -2135,11 +2632,11 @@
    ───────────────────────────────────────────────────────────────────────────── */
 
 .log-mitigation {
-  width: 60px;
+  width: 3.75rem;
   flex-shrink: 0;
   text-align: center;
-  color: var(--lt-violet, hsl(280, 60%, 70%));
-  font-size: 10px;
+  color: var(--text-violet);
+  font-size: 0.75rem;
   text-transform: uppercase;
 }
 
@@ -2161,7 +2658,7 @@
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
-  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  transition: background-color var(--transition-normal), border-color var(--transition-normal), color var(--transition-normal);
 }
 
 .log-clear-filters:hover {
@@ -2211,7 +2708,7 @@
   border-radius: var(--radius-sm);
   color: var(--text-primary);
   font-size: 12px;
-  width: 140px;
+  width: 8.75rem;
 }
 
 .log-find-input:focus {
@@ -2225,13 +2722,15 @@
 
 .find-nav-btn {
   padding: 4px 6px;
+  background: var(--bg-input);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   color: var(--text-secondary);
   cursor: pointer;
-  font-size: 11px;
+  font-size: 0.75rem;
   line-height: 1;
-  transition: all var(--transition-fast);
+  transition: var(--transition-fast);
+  transition-property: var(--transition-props);
 }
 
 .find-nav-btn:hover {
@@ -2245,9 +2744,9 @@
 }
 
 .find-count {
-  font-size: 10px;
+  font-size: 0.75rem;
   color: var(--text-muted);
-  min-width: 30px;
+  min-width: 1.875rem;
   text-align: center;
 }
 
@@ -2259,7 +2758,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  font-size: 11px;
+  font-size: 0.75rem;
   color: var(--text-muted);
   cursor: pointer;
   padding: 2px 6px;
@@ -2275,7 +2774,7 @@
 /* ID prefix in names */
 .log-id-prefix {
   color: var(--text-muted);
-  font-size: 9px;
+  font-size: 0.6875rem;
   opacity: 0.7;
   flex-shrink: 0;
 }
@@ -2306,8 +2805,29 @@
 }
 
 .rotation-anchor-select {
-  /* Everything else from the base select, which themes it (and keeps its chevron) */
-  min-width: 200px;
+  /* Everything else from the base select, which themes it (and keeps its chevron).
+     Fixed width: auto-sizing to the longest option grows it as the list loads */
+  width: min(16.25rem, 100%);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  text-align: left;
+}
+
+.rotation-anchor-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Long ability lists scroll inside the menu */
+.rotation-anchor-list {
+  max-height: min(24rem, 60vh);
+  overflow-y: auto;
+}
+
+.rotation-anchor-list > .nav-menu-item {
+  flex-shrink: 0;
 }
 
 .rotation-placeholder {
@@ -2368,11 +2888,11 @@
 }
 
 .cycle-stat.heal {
-  color: var(--lt-green, #6ec86e);
+  color: var(--text-green);
 }
 
 .cycle-stat.crit {
-  color: var(--lt-yellow, #e8c84a);
+  color: var(--text-yellow);
 }
 
 .cycle-stat.cycle-duration {
@@ -2397,17 +2917,26 @@
    Context Menu (right-click "Set as range start/end")
    ───────────────────────────────────────────────────────────────────────────── */
 
+/* Click-away (and Esc) layer under a right-click menu */
+.context-menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 999;
+}
+
 .log-context-menu {
   background: var(--bg-light);
   border: 1px solid var(--border-subtle, var(--border-strong));
   border-radius: var(--radius-sm, 4px);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
   padding: 2px 0;
-  min-width: 120px;
-  font-size: 11px;
+  min-width: 7.5rem;
+  font-size: 0.75rem;
 }
 
 .context-menu-item {
+  display: flex;
+  text-align: left; /* the page centres text; menus read down a left edge */
   padding: 3px 10px;
   cursor: pointer;
   color: var(--text-primary);
@@ -2420,6 +2949,20 @@
   color: var(--accent-gold, #ffc832);
 }
 
+/* The id a copy item puts on the clipboard, muted beside its label */
+.context-menu-id {
+  margin-left: auto;
+  padding-left: 1.5em;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.context-menu-divider {
+  height: 1px;
+  margin: 2px 0;
+  background: var(--border-subtle);
+}
+
 /* ─────────────────────────────────────────────────────────────────────────────
    Damage Taken Summary Panel
    ───────────────────────────────────────────────────────────────────────────── */
@@ -2428,7 +2971,7 @@
    mitigation), same columns and colours as the stat tables below */
 .damage-taken-summary {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(16.25rem, 1fr));
   gap: var(--space-md) var(--space-lg);
   padding: var(--space-sm) var(--space-md);
   margin-bottom: var(--space-sm);
@@ -2520,24 +3063,50 @@
   background: hsl(320, 60%, 55%);
 } /* Effect Uptime - magenta */
 
-.usage-section {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  overflow-y: auto;
-}
+.data-tab:nth-child(11).active::after {
+  background: hsl(85, 55%, 45%);
+} /* Raid Debuffs - chartreuse */
+
+.data-tab:nth-child(12).active::after {
+  background: hsl(245, 60%, 65%);
+} /* Aggro - indigo */
+
+.explorer-views .data-tab:nth-child(13).active::after {
+  background: hsl(150, 55%, 45%);
+} /* Replay - jade */
 
 .usage-table-container {
   overflow-x: auto;
 }
 
-.usage-table {
+.usage-table,
+.analysis-table {
   width: 100%;
   border-collapse: collapse;
   table-layout: fixed;
 }
 
-.usage-table thead th {
+/* With no size of its own it took the page's 16px. Its columns split the
+   width evenly (fixed layout); narrower than this the box scrolls instead of
+   squeezing the last column away */
+/* sizing-ok: its box (.analysis-table-box) scrolls sideways */
+.analysis-table {
+  font-size: var(--table-font-size);
+  min-width: 34rem;
+}
+
+/* sizing-ok: its box (.analysis-table-box) scrolls sideways */
+.swap-table {
+  min-width: 46rem;
+}
+
+/* The 7 number columns plus room for the ability name */
+.usage-table {
+  min-width: calc(7 * 5.9375rem + 13.75rem);
+}
+
+.usage-table thead th,
+.analysis-table th {
   position: sticky;
   top: 0;
   z-index: 1;
@@ -2552,7 +3121,7 @@
 
 .usage-table thead th.num {
   text-align: right;
-  width: 95px;
+  width: 5.9375rem;
 }
 
 .usage-table thead th.sortable {
@@ -2563,13 +3132,15 @@
   color: var(--text-primary);
 }
 
-.usage-table tbody td {
-  padding: 6px 10px;
+.usage-table tbody td,
+.analysis-table td {
+  padding: calc(6px * var(--row-k)) 10px;
   border-bottom: 1px solid var(--border-subtle);
   white-space: nowrap;
 }
 
-.usage-table tbody td.num {
+.usage-table tbody td.num,
+.analysis-table td.num {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
@@ -2580,7 +3151,7 @@
 
 .usage-table tbody tr {
   cursor: pointer;
-  transition: background 0.15s;
+  transition: background var(--transition-normal);
 }
 
 .usage-table tbody tr.selected {
@@ -2596,13 +3167,32 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+}
+
+/* One ability across every target: named once, above the target rows */
+.only-ability-note {
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+
+.ability-name-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ability-id-muted,
+.shield-badge {
+  flex-shrink: 0;
 }
 
 .ability-id-muted {
-  opacity: 0.4;
+  color: var(--text-muted);
 }
 
-.usage-table .empty-message {
+.empty-message {
   text-align: center;
   padding: 24px;
   color: var(--text-secondary);
@@ -2631,13 +3221,13 @@
 
 .usage-timeline-chart {
   width: 100%;
-  transition: height 0.2s ease;
+  transition: height var(--transition-normal);
 }
 
 /* Fullscreen toggle closing the tab bar */
 .tab-fullscreen-btn {
   margin-left: auto;
-  align-self: center;
+  flex-shrink: 0;
   padding: 4px 10px;
   background: none;
   border: none;
@@ -2667,12 +3257,40 @@
 }
 
 .uptime-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
   color: var(--text-secondary);
 }
 
-.uptime-title strong {
+/* A name with its icon (discipline or effect), in the titles */
+.uptime-who {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.uptime-who strong {
   color: var(--text-primary);
   font-weight: 600;
+  white-space: nowrap;
+}
+
+.uptime-class-icon {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+}
+
+.uptime-arrow {
+  font-size: 0.6875rem;
+  color: var(--text-muted);
+}
+
+.uptime-every {
+  color: var(--text-muted);
 }
 
 .uptime-empty {
@@ -2683,30 +3301,65 @@
 
 .uptime-table-box {
   overflow: auto;
+  /* Capped so the timeline under it keeps its room; the rows scroll */
+  max-height: min(45vh, 24em);
+  flex-shrink: 0;
 }
 
+/* Effect names stay put while scrolling sideways, target names while
+   scrolling down; the corner sits over both */
 .uptime-table .name-col {
   position: sticky;
   left: 0;
   z-index: 1;
   /* Opaque, like the shared sticky headers, so cells scroll under it */
-  background: var(--bg-dark);
+  background: var(--table-head-bg);
   white-space: nowrap;
 }
 
-.uptime-table .name-col.npc {
-  color: var(--text-secondary);
+.uptime-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--table-head-bg);
 }
 
-.uptime-table th.uptime-effect {
+.uptime-table thead th.name-col {
+  z-index: 2;
+}
+
+/* One 2px line under the whole header: the shared style gives it only to the
+   name column, which leaves the other cells at 1px */
+.uptime-table thead tr:last-child th {
+  border-bottom: 2px solid var(--border-subtle);
+}
+
+/* Always room for two lines of target name (12px × 1.2 line-height, plus the
+   span's 2px margin and the cell padding), so the header keeps one height
+   whichever targets the source hit */
+.uptime-table thead th {
+  height: 2.75rem;
+}
+
+/* Fixed layout (from .overview-table) takes these widths from the header */
+.uptime-table th.uptime-target {
   vertical-align: bottom;
-  max-width: 7em;
+  width: 5.25rem;
   font-weight: 500;
   text-transform: none;
   letter-spacing: 0;
 }
 
-.uptime-effect span {
+/* Adds, debuffs nobody brought, empty cells */
+.uptime-table th.uptime-target.npc,
+.uptime-table th.uptime-target.absent,
+.uptime-table .uptime-cell.none,
+.uptime-table .name-text.npc,
+.analysis-table .name-text.npc {
+  color: var(--text-muted);
+}
+
+.uptime-target span {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -2716,11 +3369,23 @@
   line-height: 1.2;
 }
 
-/* Single-hue tint deepening with uptime; empty cells stay blank */
+/* Heatmap: the fill deepens with the uptime, capped at 45% blue so the
+   number on top stays readable. Empty cells stay blank */
 .uptime-cell {
   min-width: 4.5em;
   color: var(--text-primary);
-  background: color-mix(in srgb, var(--swtor-blue) calc(var(--pct) * 0.35%), transparent);
+  background: color-mix(in srgb, var(--swtor-blue) calc(var(--pct) * 0.45%), transparent);
+}
+
+/* Values and target headers centered over each other */
+.uptime-table td.uptime-cell,
+.uptime-table th.uptime-target {
+  text-align: center;
+}
+
+/* Block-level header icons (the missing-icon fallback) center too */
+.uptime-table th.uptime-target > * {
+  margin-inline: auto;
 }
 
 .uptime-cell.none {
@@ -2728,17 +3393,17 @@
 }
 
 .uptime-row .name-col,
-.uptime-table th.uptime-effect,
+.uptime-table th.uptime-target,
 .uptime-cell:not(.none) {
   cursor: pointer;
 }
 
-.uptime-table th.uptime-effect:hover,
-.uptime-table th.uptime-effect.picked {
+.uptime-table th.uptime-target:hover,
+.uptime-table th.uptime-target.picked {
   color: var(--swtor-blue);
 }
 
-.uptime-table th.uptime-effect.picked {
+.uptime-table th.uptime-target.picked {
   box-shadow: inset 0 -2px 0 var(--swtor-blue);
 }
 
@@ -2755,6 +3420,36 @@
   outline-offset: -2px;
 }
 
+/* Raid Debuffs tab: the uptime table with a fixed set of debuff columns */
+.raid-debuffs-table .raid-debuff-groups th {
+  height: 1.75rem;
+  color: var(--text-muted);
+  font-weight: 500;
+  text-align: center;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+/* Second header row sticks under the group row */
+.raid-debuffs-table thead tr:nth-child(2) th {
+  top: 1.75rem;
+}
+
+/* An icon over a one-line name (raid debuffs, aggro holders): wide enough
+   for "Overwhelmed", and the header grows with the icon instead of the
+   shared two-line height */
+.uptime-table th.uptime-target.with-icon {
+  width: 6.5rem;
+  height: auto;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+.uptime-table th.uptime-target.with-icon span {
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 /* Swimlane timeline for the picked target */
 .uptime-timeline {
   display: flex;
@@ -2768,13 +3463,18 @@
 }
 
 .uptime-timeline-title {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-bottom: 2px;
   color: var(--text-secondary);
 }
 
-.uptime-timeline-title strong {
-  color: var(--text-primary);
-  font-weight: 600;
+/* Effect name and source → target read as two parts */
+.uptime-timeline-title > .uptime-who:first-child:has(+ .uptime-who + .uptime-arrow) {
+  margin-right: 8px;
 }
 
 .uptime-lane {
@@ -2800,28 +3500,38 @@
 
 .uptime-lane-track {
   position: relative;
-  height: 14px;
-  background: rgba(var(--fg-rgb), 0.05);
-  border-radius: 3px;
+  height: 16px;
+  background: rgba(var(--fg-rgb), 0.04);
 }
 
+/* Each lane takes a chart series colour (`--c`, set per lane) so neighbouring
+   lanes tell apart at a glance; adds stay grey */
 .uptime-bar {
   position: absolute;
   top: 0;
   bottom: 0;
   min-width: 1px;
-  background: var(--lane-color, var(--swtor-blue));
-  opacity: 0.7;
-  border-radius: 2px;
+  background: color-mix(in srgb, var(--c, var(--swtor-blue)) 80%, transparent);
 }
 
-/* Lanes cycle the chart series colours (child 1 is the title) */
-.uptime-lane:nth-child(6n + 2) { --lane-color: var(--series-1); }
-.uptime-lane:nth-child(6n + 3) { --lane-color: var(--series-2); }
-.uptime-lane:nth-child(6n + 4) { --lane-color: var(--series-3); }
-.uptime-lane:nth-child(6n + 5) { --lane-color: var(--series-4); }
-.uptime-lane:nth-child(6n + 6) { --lane-color: var(--series-5); }
-.uptime-lane:nth-child(6n + 7) { --lane-color: var(--series-7); }
+.uptime-lane.muted .uptime-bar {
+  background: rgba(var(--fg-rgb), 0.35);
+}
+
+.uptime-bar:hover {
+  filter: brightness(1.2);
+}
+
+/* Time marks run through every lane, over the bars */
+.uptime-grid {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 1;
+  width: 1px;
+  background: rgba(var(--fg-rgb), 0.14);
+  pointer-events: none;
+}
 
 .uptime-lane-pct {
   color: var(--text-muted);
@@ -2839,11 +3549,11 @@
   top: 0;
   transform: translateX(-50%);
   color: var(--text-muted);
-  font-size: 10px;
+  font-size: 0.75rem;
 }
 
-.uptime-tick:first-child { transform: none; }
-.uptime-tick:last-child { transform: translateX(-100%); }
+.uptime-tick.start { transform: none; }
+.uptime-tick.end { transform: translateX(-100%); }
 
 /* ═══════════════════════════════════════════════════════════════════════════
    Shared table look, matching the Overview table: a dark framed card,
@@ -2853,6 +3563,7 @@
 
 .effect-table-wrapper,
 .usage-table-container,
+.analysis-table-box,
 .log-table-container,
 .entity-list {
   background: var(--well-bg);
@@ -2861,8 +3572,12 @@
 }
 
 /* The ability table has no wrapper of its own: frame the table itself.
-   Separate borders let the radius show; spacing 0 keeps the rows flush. */
+   Separate borders let the radius show; spacing 0 keeps the rows flush.
+   Fixed layout: widths come from the header row, sized for each column's
+   header word or widest formatted value ("123.45K", "100.0%"), so columns
+   never resize with the data; the name truncates. */
 .ability-table {
+  table-layout: fixed;
   border-collapse: separate;
   border-spacing: 0;
   background: var(--well-bg);
@@ -2873,11 +3588,15 @@
 
 .ability-table th,
 .usage-table thead th,
+.analysis-table th,
 .effect-table th,
+.overview-table th,
+.npc-health-table thead th,
 .log-header {
-  background: var(--bg-dark);
+  background: var(--table-head-bg);
   color: var(--text-secondary);
-  font-size: 11px;
+  font-family: var(--font-family);
+  font-size: 0.75rem;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.5px;
@@ -2887,18 +3606,20 @@
 .ability-table th.sortable:hover,
 .usage-table thead th.sortable:hover,
 .effect-table th.sortable:hover {
-  background: var(--bg-dark);
+  background: var(--table-head-bg);
   color: var(--text-primary);
 }
 
 .ability-table td,
 .usage-table tbody td,
+.analysis-table td,
 .effect-table td {
   border-bottom: 1px solid var(--border-subtle);
 }
 
 .ability-table tbody tr:hover,
 .usage-table tbody tr:hover,
+.analysis-table tbody tr:hover,
 .effect-table tbody tr:hover,
 .log-row:hover,
 .overview-table tbody tr:hover,
@@ -2906,8 +3627,26 @@
   background: rgba(var(--fg-rgb), 0.04);
 }
 
+/* Numbers everywhere are in the numbers font (Settings), digits aligned */
+.ability-table td.num,
+.usage-table td.num,
+.analysis-table td.num,
+.effect-table td.num,
+.overview-table td.num,
+.npc-health-table td.num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Column heads that are names (players, enemies, effects) keep their case */
+.uptime-table thead th:not(.name-col) {
+  text-transform: none;
+  letter-spacing: normal;
+}
+
 .ability-table tbody tr:last-child td,
 .usage-table tbody tr:last-child td,
+.analysis-table tbody tr:last-child td,
 .effect-table tbody tr:last-child td {
   border-bottom: none;
 }
@@ -2918,9 +3657,43 @@
   border-bottom: none;
 }
 
+/* Nothing in the column shrinks when the content outgrows it (the controls
+   were squeezed to their min-height under a long table, pulling it up)... */
+.ability-section > * {
+  flex-shrink: 0;
+}
+
+/* ...except the table, which takes what's left under the controls and
+   scrolls there */
+.ability-section > .ability-table-scroll {
+  flex: 0 1 auto;
+  /* Never squeezed to a couple of rows: past this the view scrolls instead */
+  min-height: 14em;
+  overflow: auto;
+}
+
+.ability-table th:first-child { width: 13.75rem; }
+.ability-table th.num { width: 4rem; }
+.ability-table th.col-val { width: 5rem; }
+.ability-table th.col-pct { width: 4.5rem; }
+.ability-table th.col-pct-bar { width: 6.875rem; }
+.ability-table th.col-dmg-type { width: 5.625rem; }
+.ability-table th.col-avg { width: 5.5rem; }
+.ability-table th.col-wide { width: 7rem; }
+
+.ability-table td.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.ability-table td:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Totals keep their rule but sit on the card, not a lighter band */
 .ability-table tfoot .totals-row {
-  background: var(--bg-dark);
+  background: var(--table-head-bg);
 }
 
 /* The entity list and the ability table start on the same line: their
@@ -2928,7 +3701,7 @@
 .entity-header,
 .ability-header {
   box-sizing: border-box;
-  min-height: 30px;
+  min-height: 1.875rem;
   margin-bottom: var(--space-sm);
 }
 
@@ -2956,9 +3729,16 @@
   text-align: left;
 }
 
+.challenge-player-name img {
+  width: 14px;
+  height: 14px;
+  margin-right: 4px;
+  vertical-align: -2px;
+}
+
 .challenge-player-header {
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: 0.75rem;
   font-weight: 600;
   letter-spacing: 0.5px;
   border-bottom: 1px solid var(--border-subtle);
@@ -2972,7 +3752,7 @@
   border-radius: var(--radius-sm);
   background: rgba(var(--fg-rgb), 0.06);
   font-family: inherit;
-  font-size: 10px;
+  font-size: 0.75rem;
   font-weight: 500;
   color: var(--text-muted);
   text-transform: capitalize;
@@ -2981,7 +3761,405 @@
 
 .recap-table td.recap-dmg-type-cell {
   font-family: inherit;
-  font-size: 11px;
+  font-size: 0.75rem;
   color: var(--text-muted);
   text-transform: capitalize;
+}
+
+/* Combat log mount point. While `pending` it is laid out (so scroll restore
+   works) but invisible, letting the previous view stay painted until the
+   first page of rows has loaded. */
+.tab-content-area {
+  position: relative;
+}
+
+.combat-log-host {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.combat-log-host.pending {
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   Aggro tab
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+.threat-view {
+  overflow-y: auto;
+}
+
+.aggro-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
+  background: var(--c, rgba(var(--fg-rgb), 0.4));
+}
+
+/* Holder columns are not clickable; the rows are */
+.aggro-table th.uptime-target {
+  cursor: default;
+}
+
+.aggro-table th.uptime-target:hover {
+  color: inherit;
+}
+
+.aggro-table .uptime-row {
+  cursor: pointer;
+}
+
+.aggro-legend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 14px;
+  margin-bottom: 2px;
+  color: var(--text-secondary);
+}
+
+.aggro-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+}
+
+button.aggro-key {
+  cursor: pointer;
+}
+
+button.aggro-key:hover {
+  color: var(--text-primary);
+}
+
+.aggro-key.dim,
+.aggro-timeline .uptime-bar.dim,
+.aggro-timeline .aggro-mark.dim {
+  opacity: 0.15;
+}
+
+/* Lanes have a strip above the bar for the taunt pins */
+.aggro-timeline .uptime-lane {
+  grid-template-columns: minmax(8em, 14em) minmax(0, 1fr);
+}
+
+.aggro-timeline .uptime-lane-label .role-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.aggro-timeline .uptime-lane-label .class-icon {
+  width: 18px;
+  height: 18px;
+}
+
+.aggro-timeline .uptime-lane:not(.uptime-axis) .uptime-lane-track {
+  height: 24px;
+  background: linear-gradient(transparent 9px, rgba(var(--fg-rgb), 0.04) 9px);
+}
+
+.aggro-timeline .uptime-bar {
+  top: 9px;
+  background: var(--c, rgba(var(--fg-rgb), 0.4));
+}
+
+.aggro-timeline .uptime-grid {
+  top: 9px;
+}
+
+/* The stint hovered in the swap table, outlined over its lane's bar */
+.aggro-highlight {
+  position: absolute;
+  top: 7px;
+  bottom: -2px;
+  z-index: 2;
+  min-width: 3px;
+  box-sizing: border-box;
+  border: 2px solid var(--text-primary);
+  background: rgba(var(--fg-rgb), 0.18);
+  pointer-events: none;
+}
+
+/* A taunt: a filled pin pointing at the bar */
+.aggro-mark {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 9px;
+  height: 7px;
+  background: var(--text-primary);
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+}
+
+.uptime-lane-track .aggro-mark {
+  position: absolute;
+  background: var(--c, var(--text-primary));
+  top: 0;
+  z-index: 2;
+  transform: translateX(-50%);
+}
+
+.uptime-lane-track .aggro-mark:hover {
+  filter: brightness(1.4);
+}
+
+.aggro-key-marks {
+  margin-left: 10px;
+}
+
+.threat-lower {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+/* The enemy's name row sticks under the header (its height) while that
+   enemy's rows scroll */
+.swap-table tr.swap-enemy td {
+  position: sticky;
+  top: 2rem;
+  z-index: 1;
+  background: var(--table-head-bg);
+  font-weight: 600;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.swap-table tbody:last-child tr:last-child td {
+  border-bottom: none;
+}
+
+.analysis-table td.threat-result {
+  white-space: normal;
+}
+
+.threat-drop .analysis-note {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   Analysis panels: a titled table in the Ability Usage table's look (shared
+   rules above), used by the Aggro and Raid Debuffs tabs
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+.analysis-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+
+.analysis-table-box {
+  overflow: auto;
+  max-height: 24em;
+}
+
+/* The tab's content area centres text, so text cells align left here */
+.analysis-table td {
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.analysis-table .name-with-icon {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: inherit;
+}
+
+.analysis-table .class-icon {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+}
+
+.analysis-table .analysis-time { width: 5.5rem; }
+
+/* A name with a note after it ("… died"): the note gives way, not the icons */
+.analysis-table .name-with-icon .name-with-icon {
+  flex-shrink: 0;
+}
+
+.analysis-table .name-with-icon > .analysis-note {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Secondary text in a cell; `emph` lifts the part that matters */
+.analysis-note {
+  color: var(--text-muted);
+}
+
+.analysis-note.emph {
+  color: var(--text-primary);
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   Raid Debuffs: who brought each debuff, and damage landed without it
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+.debuff-coverage th.debuff-col {
+  width: 12rem;
+}
+
+.debuff-coverage td {
+  vertical-align: top;
+}
+
+.debuff-coverage td.debuff-players {
+  white-space: normal;
+}
+
+.debuff-players > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-right: 14px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.debuff-coverage tr.debuff-absent .name-text {
+  color: var(--text-muted);
+}
+
+/* Damage Taken → Defensives: hits by the set of defensives up, in the shared
+   analysis table look. Sized to content (the shared table splits fixed equal
+   columns), so full names show and the numbers sit together */
+.dcd-table {
+  table-layout: auto;
+  width: auto;
+  min-width: 100%;
+}
+
+/* The box is not a vertical scroller, and the comparison's header has two rows */
+.dcd-table th {
+  position: static;
+}
+
+.dcd-table th.num {
+  text-align: right;
+}
+
+/* The name column takes the slack, so the numbers pack together at the right */
+.dcd-table td.name-col,
+.dcd-table th.name-col {
+  width: 100%;
+}
+
+/* Grouped Up | None columns: a divider before each group, and a hairline
+   (not the header's 2px rule) between the group names and their columns */
+.dcd-table .dcd-group {
+  border-left: 1px solid var(--border-subtle);
+}
+
+.dcd-table thead th[colspan] {
+  text-align: center;
+  border-bottom-width: 1px;
+}
+
+.dcd-table .dcd-row:not(.base):not(.total) .name-col {
+  cursor: pointer;
+}
+
+.dcd-table .dcd-row.picked td {
+  background: rgba(var(--fg-rgb), 0.06);
+}
+
+.dcd-table .dcd-row.picked .name-col {
+  color: var(--swtor-blue);
+}
+
+/* The baseline every other row is read against */
+.dcd-table .dcd-row.base td {
+  background: rgba(var(--fg-rgb), 0.03);
+}
+
+.dcd-table .dcd-row.low td {
+  opacity: 0.55;
+}
+
+.dcd-table .dcd-row.total td {
+  font-weight: 600;
+  border-top: 1px solid var(--border-medium);
+}
+
+.dcd-kind {
+  color: var(--text-secondary);
+}
+
+.dcd-none {
+  color: var(--text-secondary);
+}
+
+.dcd-plus {
+  color: var(--text-muted);
+  padding: 0 2px;
+}
+
+.dcd-base {
+  color: var(--text-muted);
+}
+
+.dcd-better {
+  color: var(--color-success);
+}
+
+.dcd-worse {
+  color: var(--color-error);
+}
+
+/* Per-occurrence challenges: Total and Individual cards side by side on
+   their own row; the Individual card's buttons step through the windows */
+.challenge-card-pair {
+  flex: 1 1 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5em;
+}
+
+.challenge-card-pair > .challenge-card {
+  flex: 1 1 280px;
+  min-width: 0;
+  max-width: none;
+}
+
+.challenge-occ-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  white-space: nowrap;
+}
+
+.challenge-occ-nav .btn {
+  padding: 0.25em 0.5em;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}
+
+.challenge-occ-nav .btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.challenge-occ-count {
+  min-width: 4.5em;
+  text-align: center;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--text-primary);
 }

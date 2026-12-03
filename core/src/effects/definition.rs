@@ -70,6 +70,10 @@ pub struct EffectDefinition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_text: Option<String>,
 
+    /// Free-text note shown in the editor only; never read at runtime
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+
     /// Whether this definition is currently enabled
     #[serde(
         default = "crate::serde_defaults::default_true",
@@ -285,10 +289,7 @@ pub struct EffectDefinition {
     pub alert_text: Option<String>,
 
     /// When to trigger the alert
-    #[serde(
-        default,
-        skip_serializing_if = "crate::serde_defaults::is_alert_trigger_none"
-    )]
+    #[serde(default, skip_serializing_if = "crate::serde_defaults::is_alert_trigger_none")]
     pub alert_on: AlertTrigger,
 
     /// When `alert_on == Countdown`, the trailing window (in seconds, 0..10)
@@ -396,42 +397,9 @@ impl EffectDefinition {
         matches!(self.trigger, Trigger::HealingTaken { .. })
     }
 
-    /// Check if an effect ID/name matches this definition's trigger
-    pub fn matches_effect(&self, effect_id: u64, effect_name: Option<&str>) -> bool {
-        match &self.trigger {
-            Trigger::EffectApplied { effects, .. } | Trigger::EffectRemoved { effects, .. } => {
-                !effects.is_empty() && effects.iter().any(|s| s.matches(effect_id, effect_name))
-            }
-            _ => false,
-        }
-    }
-
-    /// Check if an ability cast matches this definition's trigger
-    pub fn matches_ability_cast(&self, ability_id: u64, ability_name: Option<&str>) -> bool {
-        if let Trigger::AbilityCast { abilities, .. } = &self.trigger {
-            abilities.is_empty()
-                || abilities
-                    .iter()
-                    .any(|s| s.matches(ability_id, ability_name))
-        } else {
-            false
-        }
-    }
-
-    /// Check if an ability can refresh this effect
-    pub fn can_refresh_with(&self, ability_id: u64, ability_name: Option<&str>) -> bool {
-        self.refresh_abilities
-            .iter()
-            .any(|r| r.matches(ability_id, ability_name))
-    }
-
     /// Find the RefreshAbility entry that matches the given ability.
     /// Returns None if no match found.
-    pub fn find_refresh_ability(
-        &self,
-        ability_id: u64,
-        ability_name: Option<&str>,
-    ) -> Option<&RefreshAbility> {
+    pub fn find_refresh_ability(&self, ability_id: u64, ability_name: Option<&str>) -> Option<&RefreshAbility> {
         self.refresh_abilities
             .iter()
             .find(|r| r.matches(ability_id, ability_name))
@@ -446,9 +414,7 @@ impl EffectDefinition {
         if self.disciplines.is_empty() {
             return true;
         }
-        discipline
-            .map(|d| self.disciplines.contains(d))
-            .unwrap_or(true)
+        discipline.map(|d| self.disciplines.contains(d)).unwrap_or(true)
     }
 
     /// Icon ability ID for uptime placeholders: explicit icon_ability_id,
@@ -466,12 +432,10 @@ impl EffectDefinition {
             }
             Trigger::AbilityCast { abilities, .. }
             | Trigger::DamageTaken { abilities, .. }
-            | Trigger::HealingTaken { abilities, .. } => {
-                abilities.iter().find_map(|s| match s {
-                    AbilitySelector::Id(id) => Some(*id),
-                    AbilitySelector::Name(_) => None,
-                })
-            }
+            | Trigger::HealingTaken { abilities, .. } => abilities.iter().find_map(|s| match s {
+                AbilitySelector::Id(id) => Some(*id),
+                AbilitySelector::Name(_) => None,
+            }),
             _ => None,
         }
         .unwrap_or(0)
@@ -506,16 +470,15 @@ impl EffectDefinition {
 // Config File Structure
 // ═══════════════════════════════════════════════════════════════════════════
 
-/// Current DSL version for effect definitions.
-/// Increment this when making breaking changes to the DSL format.
-/// User config files with mismatched versions will be deleted on startup.
-pub const EFFECTS_DSL_VERSION: u32 = 1;
+/// Current version of the user effects file and export format.
+/// v1: full definitions. v2: bundled ids store sparse overrides (see `user_overrides`);
+/// exports still hold full definitions, so v1 and v2 exports both import.
+pub const EFFECTS_DSL_VERSION: u32 = 2;
 
 /// Root structure for effect config files (TOML)
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DefinitionConfig {
-    /// DSL version - used to detect and handle breaking changes.
-    /// If user file version != EFFECTS_DSL_VERSION, the user file is deleted.
+    /// File format version (`EFFECTS_DSL_VERSION`)
     #[serde(default)]
     pub version: u32,
 

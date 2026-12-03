@@ -15,19 +15,25 @@ use tauri::command;
 /// On macOS and Windows, this uses tauri-plugin-opener directly.
 #[command]
 pub async fn open_url(url: String) -> Result<(), String> {
+    let parsed = reqwest::Url::parse(&url).map_err(|_| "Invalid external URL")?;
+    if parsed.scheme() != "https"
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err("Only HTTPS links without embedded credentials are supported".into());
+    }
     #[cfg(target_os = "linux")]
     {
         // Try XDG Desktop Portal first (works in Flatpak, immutable distros, etc.)
         match open_url_via_portal(&url).await {
             Ok(_) => {
-                tracing::debug!("Opened URL via XDG portal: {}", url);
+                tracing::debug!("Opened HTTPS URL via XDG portal");
                 return Ok(());
             }
             Err(e) => {
                 tracing::warn!(
-                    "Failed to open URL via portal ({}), falling back to opener plugin: {}",
-                    e,
-                    url
+                    error = %e, "Failed to open HTTPS URL via portal"
                 );
                 // Fall through to opener plugin fallback
             }
@@ -38,7 +44,7 @@ pub async fn open_url(url: String) -> Result<(), String> {
     // This uses tauri-plugin-opener which calls xdg-open on Linux
     tauri::async_runtime::spawn(async move {
         if let Err(e) = tauri_plugin_opener::open_url(url.clone(), None::<&str>) {
-            tracing::error!("Failed to open URL with opener plugin: {} - {}", url, e);
+            tracing::error!("Failed to open HTTPS URL with opener plugin: {}", e);
         }
     });
 
@@ -48,12 +54,9 @@ pub async fn open_url(url: String) -> Result<(), String> {
 #[cfg(target_os = "linux")]
 async fn open_url_via_portal(url: &str) -> Result<(), ashpd::Error> {
     use ashpd::desktop::open_uri::OpenFileRequest;
-    use tauri::Url;
 
     // Parse URL and send it via the portal
-    let uri = Url::parse(url).map_err(|_| {
-        ashpd::Error::Response(ashpd::desktop::ResponseError::Other)
-    })?;
+    let uri = ashpd::Uri::parse(url).map_err(|_| ashpd::Error::Response(ashpd::desktop::ResponseError::Other))?;
 
     OpenFileRequest::default().send_uri(&uri).await?;
 

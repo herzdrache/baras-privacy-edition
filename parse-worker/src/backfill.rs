@@ -6,6 +6,7 @@
 //! The child's JSON summary is turned into a `LogHistory` file exactly as the
 //! app does after a historical open.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -14,11 +15,11 @@ use baras_core::library::{ArchivedLog, archived_logs};
 use baras_core::state::ParseWorkerOutput;
 use baras_types::history::BackfillEvent;
 
-/// Machine-readable progress for the app; humans get stderr.
-fn emit(event: &BackfillEvent) {
-    if let Ok(json) = serde_json::to_string(event) {
-        println!("{json}");
-    }
+/// Machine-readable progress for the app; humans get stderr. False once the
+/// app has closed its end of the pipe (it exited or restarted), so the run
+/// stops instead of `println!` panicking on the broken pipe.
+fn emit(event: &BackfillEvent) -> bool {
+    serde_json::to_string(event).map_or(true, |json| writeln!(std::io::stdout(), "{json}").is_ok())
 }
 
 /// `stale_only` skips logs whose history file was written by the current
@@ -39,6 +40,8 @@ pub fn run(log_dir: &Path, definitions_dir: Option<&Path>, stale_only: bool) -> 
         })
         .map(Source::Raw)
         .collect();
+    // The app passes a user-chosen archive folder; without it this is the default
+    baras_core::library::set_archive_dir_from_env();
     files.extend(archived_logs().into_iter().map(Source::Archived));
     files.sort_by(|a, b| a.name().cmp(b.name()));
 
@@ -50,13 +53,15 @@ pub fn run(log_dir: &Path, definitions_dir: Option<&Path>, stale_only: bool) -> 
         let name = source.name();
         if stale_only && source.is_current() {
             skipped += 1;
-            emit(&BackfillEvent::Progress {
+            if !emit(&BackfillEvent::Progress {
                 current: (i + 1) as u32,
                 total: total as u32,
                 file: name.to_string(),
                 pulls: 0,
                 skipped: true,
-            });
+            }) {
+                break;
+            }
             continue;
         }
         // An archive is inflated next to the worker's scratch output and
@@ -79,9 +84,7 @@ pub fn run(log_dir: &Path, definitions_dir: Option<&Path>, stale_only: bool) -> 
         if let Some(defs) = definitions_dir {
             cmd.arg(defs);
         }
-        cmd.arg("--summary-only")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+        cmd.arg("--summary-only").stdout(Stdio::piped()).stderr(Stdio::null());
 
         let output = match cmd.output().and_then(|o| {
             if o.status.success() {
@@ -108,7 +111,20 @@ pub fn run(log_dir: &Path, definitions_dir: Option<&Path>, stale_only: bool) -> 
         };
 
         let character = (!parsed.player.name.is_empty()).then(|| parsed.player.name.clone());
-        let history = LogHistory::from_summaries(path, character, &parsed.encounters, &parsed.timer_starts);
+        let history = LogHistory::from_summaries(
+            path,
+            character,
+            parsed
+                .player_disciplines
+                .iter()
+                .find(|d| d.entity_id == parsed.player.entity_id)
+                .cloned(),
+            &parsed.encounters,
+            &parsed.timer_starts,
+            &parsed.visits,
+            parsed.continuity.clone(),
+            &parsed.areas_seen,
+        );
         if let Some(tmp) = &extracted {
             let _ = std::fs::remove_file(tmp);
         }
@@ -127,13 +143,15 @@ pub fn run(log_dir: &Path, definitions_dir: Option<&Path>, stale_only: bool) -> 
                     recorded_pulls += pulls;
                 }
                 eprintln!("[{}/{total}] {name}: {pulls} pulls ({} ms)", i + 1, parsed.elapsed_ms);
-                emit(&BackfillEvent::Progress {
+                if !emit(&BackfillEvent::Progress {
                     current: (i + 1) as u32,
                     total: total as u32,
                     file: name.to_string(),
                     pulls: pulls as u32,
                     skipped: false,
-                });
+                }) {
+                    break;
+                }
             }
             Err(e) => {
                 failed += 1;
@@ -183,7 +201,10 @@ impl Source {
     /// History file exists, is at the current version, and matches the log's
     /// length and mtime.
     fn is_current(&self) -> bool {
-        let Some(header) = history_file_for(self.name()).ok().and_then(|hf| HistoryHeader::read(&hf).ok()) else {
+        let Some(header) = history_file_for(self.name())
+            .ok()
+            .and_then(|hf| HistoryHeader::read(&hf).ok())
+        else {
             return false;
         };
         match self {

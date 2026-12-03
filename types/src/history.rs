@@ -3,27 +3,48 @@
 //! The backend keeps the full per-log summaries; only these compact rows and
 //! aggregates cross IPC.
 
+mod dummy;
 mod library;
 mod meta;
 mod progress;
+mod pull_challenge;
 mod pvp;
 mod runs;
+mod totals;
 
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
+pub use dummy::DummyRow;
 pub use library::{
-    ArchiveReport, CleanupCandidate, CleanupPlan, CleanupReport, ContentTag, DeleteReport,
-    HistoryStatus, LOG_NOTE_MAX, LibraryRow, LogCleanup, LogStatus,
+    ArchiveMoveReport, ArchiveReport, CleanupCandidate, CleanupPlan, CleanupReport, ContentTag, DeleteReport,
+    HistoryStatus, LOG_NOTE_MAX, LibraryRow, LogCleanup, LogLink, LogStatus,
 };
 pub use meta::{LogMeta, ParselyUpload, PullMeta};
 pub use progress::{BossHpRecord, PhaseRef, PullDeath, PullEnd, PullProgress};
-pub use pvp::{PvpMatchRow, PvpPlayer, PvpRound};
-pub use runs::{RunBoss, RunDetail, RunList, RunMeta, PlayerSpec, RunPlayer, RunSummary, RunTimer, TimerStart, iso_to_ms};
+pub use pull_challenge::{BestOccurrence, PullChallenge};
+pub use pvp::{PvpMatchRow, PvpPlayer, PvpRound, PvpStats};
+pub use runs::{
+    AreaSeen, InstanceVisit, LogContinuity, NPC_COUNTER_SPAN, PlayerSpec, RunBoss, RunDetail, RunLink, RunList,
+    RunMeta, RunPlayer, RunSummary, RunTimer, TimerStart, TrashFight, difficulty_parts, iso_to_ms, short_difficulty,
+};
+pub use totals::Totals;
+
+/// What opening a log from the History tab did
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OpenOutcome {
+    /// Queued a parse; `FileLoaded` follows
+    Parsing,
+    /// That log is already being parsed
+    AlreadyParsing,
+    /// The pull's log is already loaded: the encounter was selected without a parse
+    AlreadyOpen,
+}
 
 /// One recorded pull, reduced to what the History table shows.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct PullRow {
     pub filename: String,
     /// Log path, present only when the file still exists on disk
@@ -89,6 +110,9 @@ pub struct PullRow {
     pub my_deaths: u16,
     pub raid_size: u8,
     pub partial: bool,
+    /// Logging character's own challenge values
+    #[serde(default)]
+    pub challenges: Vec<PullChallenge>,
 }
 
 /// Pull/kill counts for one boss, used to build the operation → boss tree.
@@ -170,12 +194,15 @@ pub fn class_mirror(name: &str) -> Option<(&'static str, &'static str)> {
 
 /// The mirror pair a discipline belongs to, as (Imperial, Republic)
 pub fn discipline_mirror(name: &str) -> Option<(&'static str, &'static str)> {
-    DISCIPLINE_MIRRORS.iter().copied().find(|(i, r)| *i == name || *r == name)
+    DISCIPLINE_MIRRORS
+        .iter()
+        .copied()
+        .find(|(i, r)| *i == name || *r == name)
 }
 
 /// Row filter applied server-side to both the tree and the pull list.
 /// Empty strings mean "any".
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct PullFilter {
     /// Logging characters to keep; empty = any
     #[serde(default)]
@@ -185,15 +212,19 @@ pub struct PullFilter {
     /// Discipline names to keep; picking a mirror pair adds both. Empty = any
     #[serde(default)]
     pub disciplines: Vec<String>,
-    /// "Story" | "Veteran" | "Master", matched against the difficulty name
+    /// "Story" | "Veteran" | "Master"
     pub tier: String,
-    /// "8" | "16", matched against the leading player count of the difficulty name
+    /// "8" | "16"
     #[serde(default)]
     pub group_size: String,
     /// Flashpoint runs alongside operations in Raid Summaries (Boss Statistics
     /// always lists them). Seeded from and saved to `AppConfig`
     #[serde(default)]
     pub flashpoints: bool,
+    /// Boss Statistics: pulls shorter than this are left out (0 = off).
+    /// Seeded from and saved to `AppConfig`
+    #[serde(default)]
+    pub min_pull_secs: u32,
     pub kills_only: bool,
     /// Inclusive day bounds as `YYYY-MM-DD`; empty = open-ended
     pub date_from: String,
@@ -219,28 +250,6 @@ pub fn keeps(picked: &[String], value: &str) -> bool {
     picked.is_empty() || picked.iter().any(|p| p == value)
 }
 
-impl Default for PullFilter {
-    fn default() -> Self {
-        Self {
-            characters: Vec::new(),
-            role: String::new(),
-            disciplines: Vec::new(),
-            // Nothing narrowed: every difficulty and size
-            tier: String::new(),
-            group_size: String::new(),
-            flashpoints: false,
-            kills_only: false,
-            date_from: String::new(),
-            date_to: String::new(),
-            tags: Vec::new(),
-            servers: Vec::new(),
-            game_versions: Vec::new(),
-            timed_only: false,
-            show_hidden: false,
-        }
-    }
-}
-
 /// Column the History pull table is sorted by.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum PullSortKey {
@@ -259,6 +268,7 @@ pub enum HistorySubTab {
     Operations,
     Library,
     Pvp,
+    Dummy,
 }
 
 /// History tab selections kept across tab switches (see `UiSessionState`).
@@ -275,8 +285,8 @@ pub struct HistoryState {
     pub sort_desc: bool,
     /// Operations rail selection: (filename, first pull start_ms)
     pub selected_run: Option<(String, i64)>,
-    /// Operations rail: opened sections and the search box
-    pub run_expanded: HashSet<String>,
+    /// Operations rail: the area whose run table is open, and the search box
+    pub run_area: Option<String>,
     pub run_search: String,
     /// Library filters
     pub library_search: String,
@@ -287,6 +297,10 @@ pub struct HistoryState {
     /// Boss Statistics and Raid Summaries: the selection sidebar is folded
     /// to its toggle
     pub sidebar_collapsed: bool,
+    /// PvP Statistics: only decided arena matches (seeded from `AppConfig`)
+    pub pvp_full_only: bool,
+    /// PvP Statistics: warzones shorter than this are left out (seeded from `AppConfig`)
+    pub pvp_min_secs: u32,
 }
 
 impl Default for HistoryState {
@@ -299,13 +313,15 @@ impl Default for HistoryState {
             sort_key: PullSortKey::Date,
             sort_desc: true,
             selected_run: None,
-            run_expanded: HashSet::new(),
+            run_area: None,
             run_search: String::new(),
             library_search: String::new(),
             library_tags: Vec::new(),
             library_kills: false,
             library_favorites: false,
             sidebar_collapsed: false,
+            pvp_full_only: false,
+            pvp_min_secs: 0,
         }
     }
 }
@@ -343,12 +359,6 @@ pub enum BackfillEvent {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum CleanupEvent {
-    Progress {
-        current: u32,
-        total: u32,
-        file: String,
-    },
-    Done {
-        report: CleanupReport,
-    },
+    Progress { current: u32, total: u32, file: String },
+    Done { report: CleanupReport },
 }

@@ -7,33 +7,47 @@
 //! notes, Parsely links) that a re-parse never rewrites.
 
 mod catalog;
+mod dummy;
 mod index;
+mod lineage;
 mod meta;
+mod occurrence_line;
 mod pvp;
+mod recap;
 mod record;
+#[cfg(test)]
+mod record_tests;
+mod resume;
 mod runs;
+#[cfg(test)]
+mod runs_tests;
 mod store;
+mod trash;
 
 use std::path::PathBuf;
 
 use crate::encounter::PhaseType;
 use crate::encounter::summary::EncounterSummary;
 
+pub use baras_types::history::difficulty_parts;
 pub use catalog::AreaCatalog;
-pub use index::{LogRef, PullIndex, RefreshReport};
-pub use runs::{difficulty_parts, run_detail};
+pub use index::{FoundRun, LogFacts, LogRef, PullIndex, RefreshReport};
+pub use lineage::InstanceLineage;
 pub use meta::{LibraryMeta, meta_path, now_iso, pull_key};
+pub use recap::{run_detail, run_trash};
 pub use record::{ChallengeLine, PullRecord, RosterLine, start_ms_of};
-pub use store::{
-    HISTORY_VERSION, HistoryHeader, LogHistory, history_file_for, history_file_name, mtime_secs,
-};
+pub use resume::AreaResume;
+pub use store::{HISTORY_VERSION, HistoryHeader, LogHistory, history_file_for, history_file_name, mtime_secs};
+pub use trash::{MAX_TRASH, TrashLine, TrashRecord, totals_of, trash_records};
 
 /// Tree group for training dummy parses (they have no boss or operation)
 pub const DUMMY_GROUP: &str = "Training Dummy";
 
 /// `~/.config/baras/history/` (created on demand)
 pub fn history_dir() -> std::io::Result<PathBuf> {
-    let dir = crate::paths::app_config_dir().join("history");
+    let dir = crate::paths::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("history");
     std::fs::create_dir_all(&dir)?;
     Ok(dir)
 }

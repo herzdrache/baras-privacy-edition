@@ -6,6 +6,8 @@ use crate::api;
 use crate::components::{Slider, ToastSeverity, use_toast};
 
 use super::draft::SettingsDraft;
+use super::frame_style::FrameStyleSection;
+use super::metrics_global::MetricsGlobalSection;
 
 #[component]
 pub fn GlobalTab(draft: SettingsDraft) -> Element {
@@ -14,42 +16,14 @@ pub fn GlobalTab(draft: SettingsDraft) -> Element {
     // Behaviour flags persist on toggle, independent of the draft and its Save
     let mut hide_when_not_live = use_signal(|| current_settings.hide_when_not_live);
     let mut hide_during_conversations = use_signal(|| current_settings.hide_during_conversations);
+    let mut animations = use_signal(|| current_settings.animations);
+    let mut icon_wipe = use_signal(|| current_settings.icon_wipe);
     let mut toast = use_toast();
-
-    // Available system fonts for the font picker (loaded once)
-    let mut system_fonts: Signal<Vec<String>> = use_signal(Vec::new);
-    use_future(move || async move {
-        system_fonts.set(api::list_system_fonts().await);
-    });
 
     rsx! {
         div { class: "settings-section",
-            div { class: "setting-row",
-                label { "Overlay Font" }
-                select {
-                    value: "{current_settings.overlay_font_family}",
-                    onchange: move |e: Event<FormData>| {
-                        let family = e.value();
-                        let mut new_settings = draft.current();
-                        new_settings.overlay_font_family = family.clone();
-                        draft.update(new_settings);
-                        // Applies to all overlays immediately, independent of Save
-                        spawn(async move {
-                            let _ = api::set_overlay_font_family(family).await;
-                        });
-                    },
-                    for font in system_fonts().iter() {
-                        // `selected` (not just the select's `value`) so the active
-                        // font stays chosen even though options load asynchronously.
-                        option {
-                            key: "{font}",
-                            value: "{font}",
-                            selected: *font == current_settings.overlay_font_family,
-                            "{font}"
-                        }
-                    }
-                }
-            }
+            h4 { "All Overlays" }
+            p { class: "hint", "Always apply to every overlay. These cannot be overridden per overlay." }
             Slider {
                 label: "Countdown Frame Rate",
                 value: current_settings.overlay_fps as f64,
@@ -68,10 +42,6 @@ pub fn GlobalTab(draft: SettingsDraft) -> Element {
                     });
                 },
             }
-        }
-
-        div { class: "settings-section",
-            h4 { "Visibility" }
             label { class: "settings-check",
                 input {
                     r#type: "checkbox",
@@ -102,11 +72,10 @@ pub fn GlobalTab(draft: SettingsDraft) -> Element {
                         let enabled = e.checked();
                         hide_during_conversations.set(enabled);
                         spawn(async move {
-                            if let Some(mut cfg) = api::get_config().await {
+                            if let Err(err) = api::patch_config(|cfg| {
                                 cfg.overlay_settings.hide_during_conversations = enabled;
-                                if let Err(err) = api::update_config(&cfg).await {
-                                    toast.show(format!("Failed to save settings: {}", err), ToastSeverity::Normal);
-                                }
+                            }).await {
+                                toast.show(format!("Failed to save settings: {}", err), ToastSeverity::Normal);
                             }
                         });
                     },
@@ -114,6 +83,49 @@ pub fn GlobalTab(draft: SettingsDraft) -> Element {
                 "Hide in conversations"
             }
             p { class: "hint", "Hide every overlay during in-game conversations." }
+            label { class: "settings-check",
+                input {
+                    r#type: "checkbox",
+                    checked: animations(),
+                    onchange: move |e: Event<FormData>| {
+                        let enabled = e.checked();
+                        animations.set(enabled);
+                        spawn(async move {
+                            if let Err(err) = api::patch_config(|cfg| {
+                                cfg.overlay_settings.animations = enabled;
+                            }).await {
+                                toast.show(format!("Failed to save settings: {}", err), ToastSeverity::Normal);
+                            }
+                        });
+                    },
+                }
+                "Animations"
+            }
+            p { class: "hint", "A glow when a cooldown comes off cooldown, and a flash when a timer enters its final seconds." }
+            label { class: "settings-check",
+                input {
+                    r#type: "checkbox",
+                    checked: icon_wipe(),
+                    onchange: move |e: Event<FormData>| {
+                        let enabled = e.checked();
+                        icon_wipe.set(enabled);
+                        spawn(async move {
+                            if let Err(err) = api::patch_config(|cfg| {
+                                cfg.overlay_settings.icon_wipe = enabled;
+                            }).await {
+                                toast.show(format!("Failed to save settings: {}", err), ToastSeverity::Normal);
+                            }
+                        });
+                    },
+                }
+                "Icon countdown wipe"
+            }
+            p { class: "hint", "Dim icons from the top down as an effect runs out; cooldowns start dimmed and clear as they come ready." }
         }
+
+        h4 { class: "overlay-options-title", "Overlay Defaults" }
+        p { class: "hint", "Starting values for every overlay. One overlay can differ: Overlays tab, Override Global Settings." }
+        FrameStyleSection { draft }
+        MetricsGlobalSection { draft }
     }
 }

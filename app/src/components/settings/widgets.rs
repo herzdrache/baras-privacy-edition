@@ -30,7 +30,7 @@ pub(super) fn TabButton(label: &'static str, active: bool, onclick: EventHandler
 /// this order: Background & Bars, Layout, Content, Text.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Group {
-    /// Background opacity, dynamic background, bar colour/gradient, borders
+    /// Dynamic background, bar colour/gradient, borders
     Background,
     /// Size, count, direction, stacking, spacing, bar or icon mode
     Layout,
@@ -94,7 +94,8 @@ pub(super) fn Check(
     #[props(default = false)] disabled: bool,
     #[props(default = "")] tooltip: &'static str,
     /// Muted note after the label, e.g. "(bar layout)"
-    #[props(default = "")] note: &'static str,
+    #[props(default = "")]
+    note: &'static str,
     on_change: EventHandler<bool>,
 ) -> Element {
     rsx! {
@@ -188,39 +189,61 @@ pub(super) fn SelectRow(
 // ─────────────────────────────────────────────────────────────────────────
 
 #[component]
-pub(super) fn OpacitySlider(
-    #[props(default = "Background Opacity")] label: &'static str,
-    value: u8,
-    on_change: EventHandler<u8>,
-) -> Element {
-    rsx! {
-        Slider {
-            label,
-            value: value as f64,
-            min: 0.0,
-            max: 255.0,
-            on_change: move |v: f64| on_change.call(v.round() as u8),
-        }
-    }
-}
-
-#[component]
 pub(super) fn DynamicBackground(checked: bool, on_change: EventHandler<bool>) -> Element {
     rsx! { Check { label: "Dynamic Background", checked, on_change } }
 }
 
-/// Font Scale as a percentage of the base size (stored as a factor)
+/// A factor edited as a percentage: 0.2 shows as 20%
 #[component]
-pub(super) fn FontScale(value: f32, on_change: EventHandler<f32>) -> Element {
+pub(super) fn PercentSlider(
+    label: &'static str,
+    value: f32,
+    min: f64,
+    max: f64,
+    #[props(default = 5.0)] step: f64,
+    #[props(default = "")] tooltip: &'static str,
+    #[props(default = false)] disabled: bool,
+    on_change: EventHandler<f32>,
+) -> Element {
     rsx! {
         Slider {
-            label: "Font Scale",
+            label,
             value: (value * 100.0).round() as f64,
-            min: 30.0,
-            max: 300.0,
-            step: 10.0,
+            min,
+            max,
+            step,
             suffix: "%",
-            on_change: move |v: f64| on_change.call((v as f32 / 100.0).clamp(0.3, 3.0)),
+            tooltip,
+            disabled,
+            on_change: move |v: f64| on_change.call(v as f32 / 100.0),
+        }
+    }
+}
+
+/// Font Scale as a percentage of the base size (stored as a factor)
+#[component]
+pub(super) fn FontScale(value: f32, #[props(default = false)] disabled: bool, on_change: EventHandler<f32>) -> Element {
+    rsx! { PercentSlider { label: "Font Scale", value, min: 30.0, max: 300.0, step: 10.0, disabled, on_change } }
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Per-overlay overrides of a global option
+// ─────────────────────────────────────────────────────────────────────────
+
+/// One overridable option. Editing the control sets this overlay's own value;
+/// the reset button (shown once customized) goes back to the global value.
+#[component]
+pub(super) fn Override(custom: bool, on_reset: EventHandler<()>, children: Element) -> Element {
+    rsx! {
+        div { class: if custom { "override-row custom" } else { "override-row" },
+            {children}
+            button {
+                class: "override-reset",
+                title: "Follow the Global value again",
+                disabled: !custom,
+                onclick: move |_| on_reset.call(()),
+                i { class: "fa-solid fa-rotate-left" }
+            }
         }
     }
 }
@@ -231,9 +254,11 @@ pub(super) fn BorderRows(
     show: bool,
     color: Color,
     /// Note on the checkbox when it only applies in one mode, e.g. "(bar layout)"
-    #[props(default = "")] note: &'static str,
+    #[props(default = "")]
+    note: &'static str,
     /// Both rows off, e.g. outside bar layout
-    #[props(default = false)] disabled: bool,
+    #[props(default = false)]
+    disabled: bool,
     on_show: EventHandler<bool>,
     on_color: EventHandler<Color>,
 ) -> Element {

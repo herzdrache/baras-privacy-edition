@@ -1,12 +1,19 @@
 use super::*;
 use crate::context::{empty_istr, intern};
 use crate::game_data::{defense_type, effect_id, effect_type_id};
-use chrono::{Days, NaiveDateTime};
+use chrono::{Days, NaiveDateTime, NaiveTime};
 use memchr::memchr_iter;
 use memchr::{memchr, memmem};
+use std::io::Read;
+use std::path::Path;
+use std::sync::OnceLock;
 
 #[cfg(test)]
 mod tests;
+
+/// A first line stamped this far ahead of the filename time was written before
+/// midnight into a file created just after it.
+const PREVIOUS_DAY_LEAD_HOURS: i64 = 12;
 
 macro_rules! parse_i64 {
     ($s:expr) => {
@@ -19,13 +26,73 @@ macro_rules! parse_i32 {
     };
 }
 
+/// Lines carry a time of day only. The date comes from the filename, and the
+/// log's first line is the reference for midnight: lines are written in order,
+/// so one earlier than the first is on the next day. The filename's time is not
+/// that reference, because the game stamps the first lines before it creates
+/// the file.
+/// `HH:MM:SS.mmm`
+/// The log's name for an ability or effect, or the game data's internal name
+/// when the log has none (boss mechanics the game shows no name for)
+fn named(name: &str, id: i64) -> &str {
+    match name.is_empty() {
+        true => crate::game_data::internal_name(id).unwrap_or(name),
+        false => name,
+    }
+}
+
+fn parse_time(segment: &str) -> Option<NaiveTime> {
+    let b = segment.as_bytes();
+    if b.len() != 12 || b[2] != b':' || b[5] != b':' || b[8] != b'.' {
+        return None;
+    }
+    let hour = (b[0] - b'0') * 10 + (b[1] - b'0');
+    let minute = (b[3] - b'0') * 10 + (b[4] - b'0');
+    let second = (b[6] - b'0') * 10 + (b[7] - b'0');
+    let millis = (b[9] - b'0') as u16 * 100 + (b[10] - b'0') as u16 * 10 + (b[11] - b'0') as u16;
+    NaiveTime::from_hms_milli_opt(hour as u32, minute as u32, second as u32, millis as u32)
+}
+
 pub struct LogParser {
-    session_date: NaiveDateTime,
+    /// Date and time in the filename
+    file_time: NaiveDateTime,
+    /// The log's first line, dated
+    anchor: OnceLock<NaiveDateTime>,
 }
 
 impl LogParser {
+    /// The first line parsed is taken as the log's first line: for parsing a
+    /// log in order from its start.
     pub fn new(session_date: NaiveDateTime) -> Self {
-        Self { session_date }
+        Self {
+            file_time: session_date,
+            anchor: OnceLock::new(),
+        }
+    }
+
+    /// Anchored on the file's actual first line, for parsing out of order or
+    /// from the middle. A file with no line yet falls back to `new`.
+    pub fn for_file(path: &Path, session_date: NaiveDateTime) -> Self {
+        let parser = Self::new(session_date);
+        let mut head = [0u8; 13];
+        if let Ok(mut file) = std::fs::File::open(path)
+            && file.read_exact(&mut head).is_ok()
+            && head[0] == b'['
+            && let Some(first) = std::str::from_utf8(&head[1..]).ok().and_then(parse_time)
+        {
+            let _ = parser.anchor.set(parser.anchor_at(first));
+        }
+        parser
+    }
+
+    fn anchor_at(&self, first: NaiveTime) -> NaiveDateTime {
+        let date = self.file_time.date();
+        let lead = first.signed_duration_since(self.file_time.time());
+        if lead.num_hours() >= PREVIOUS_DAY_LEAD_HOURS {
+            date.pred_opt().unwrap_or(date).and_time(first)
+        } else {
+            date.and_time(first)
+        }
     }
 
     pub fn parse_line(&self, line_number: u64, _line: &str) -> Option<CombatEvent> {
@@ -101,42 +168,15 @@ impl LogParser {
         Some(event)
     }
 
-    // parse HH:MM:SS.mmm
     fn parse_timestamp(&self, segment: &str) -> Option<NaiveDateTime> {
-        let b = segment.as_bytes();
-        if b.len() != 12 || b[2] != b':' || b[5] != b':' || b[8] != b'.' {
-            return None;
+        let time = parse_time(segment)?;
+        let anchor = *self.anchor.get_or_init(|| self.anchor_at(time));
+        let date = anchor.date().and_time(time);
+        if time < anchor.time() {
+            date.checked_add_days(Days::new(1))
+        } else {
+            Some(date)
         }
-
-        let hour = (b[0] - b'0') * 10 + (b[1] - b'0');
-        let minute = (b[3] - b'0') * 10 + (b[4] - b'0');
-        let second = (b[6] - b'0') * 10 + (b[7] - b'0');
-        let millis =
-            (b[9] - b'0') as u16 * 100 + (b[10] - b'0') as u16 * 10 + (b[11] - b'0') as u16;
-
-        let timestamp = chrono::NaiveTime::from_hms_milli_opt(
-            hour as u32,
-            minute as u32,
-            second as u32,
-            millis as u32,
-        );
-
-        if let Some(compare_time) = timestamp {
-            if compare_time
-                .signed_duration_since(self.session_date.time())
-                .num_milliseconds()
-                < 0
-            {
-                return self
-                    .session_date
-                    .date()
-                    .and_time(compare_time)
-                    .checked_add_days(Days::new(1));
-            } else {
-                return Some(self.session_date.date().and_time(compare_time));
-            };
-        }
-        None
     }
 
     fn parse_entity(&self, segment: &str) -> Option<Entity> {
@@ -152,9 +192,7 @@ impl LogParser {
         }
         //handle []
         if segment.is_empty() {
-            return Some(Entity {
-                ..Default::default()
-            });
+            return Some(Entity { ..Default::default() });
         }
 
         // Find first two pipes (only need positions 0 and 1)
@@ -270,13 +308,9 @@ impl LogParser {
 
                 return Some((player_name, 0, player_id, EntityType::Player));
             } else {
-                let companion_name = segment
-                    .get(slash? + 1..brace?.saturating_sub(1))
-                    .unwrap_or("");
-                let companion_char_id =
-                    parse_i64!(segment.get(brace? + 1..end_brace?).unwrap_or(""));
-                let companion_log_id =
-                    parse_i64!(segment.get(end_brace? + 2..).unwrap_or(""));
+                let companion_name = segment.get(slash? + 1..brace?.saturating_sub(1)).unwrap_or("");
+                let companion_char_id = parse_i64!(segment.get(brace? + 1..end_brace?).unwrap_or(""));
+                let companion_log_id = parse_i64!(segment.get(end_brace? + 2..).unwrap_or(""));
 
                 return Some((
                     companion_name,
@@ -302,16 +336,14 @@ impl LogParser {
         let end_brace = memchr(b'}', bytes);
 
         if segment.is_empty() {
-            return Some(Action {
-                ..Default::default()
-            });
+            return Some(Action { ..Default::default() });
         }
 
         let action_name = segment.get(..brace?).unwrap_or("").trim();
         let action_id = parse_i64!(segment.get(brace? + 1..end_brace?).unwrap_or(""));
 
         Some(Action {
-            name: intern(action_name),
+            name: intern(named(action_name, action_id)),
             action_id,
         })
     }
@@ -340,44 +372,30 @@ impl LogParser {
         }
 
         if brace_count < 2 || end_brace_count < 2 {
-            return Some(Effect {
-                ..Default::default()
-            });
+            return Some(Effect { ..Default::default() });
         }
 
         let type_name = intern(segment.get(..braces[0]).unwrap_or("").trim());
         let type_id = parse_i64!(segment.get(braces[0] + 1..end_braces[0]).unwrap_or(""));
-        let effect_name = intern(
-            segment
-                .get(end_braces[0] + 2..braces[1].saturating_sub(1))
-                .unwrap_or("")
-                .trim(),
-        );
+        let effect_name = segment
+            .get(end_braces[0] + 2..braces[1].saturating_sub(1))
+            .unwrap_or("")
+            .trim();
         let effect_id = parse_i64!(segment.get(braces[1] + 1..end_braces[1]).unwrap_or(""));
+        let effect_name = intern(named(effect_name, effect_id));
 
-        let (difficulty_name, difficulty_id) =
-            if type_id == effect_type_id::AREAENTERED && brace_count == 3 {
-                (
-                    intern(
-                        segment
-                            .get(end_braces[1] + 1..braces[2])
-                            .unwrap_or("")
-                            .trim(),
-                    ),
-                    parse_i64!(segment.get(braces[2] + 1..end_braces[2]).unwrap_or("")),
-                )
-            } else {
-                (intern(""), 0)
-            };
+        let (difficulty_name, difficulty_id) = if type_id == effect_type_id::AREAENTERED && brace_count == 3 {
+            (
+                intern(segment.get(end_braces[1] + 1..braces[2]).unwrap_or("").trim()),
+                parse_i64!(segment.get(braces[2] + 1..end_braces[2]).unwrap_or("")),
+            )
+        } else {
+            (intern(""), 0)
+        };
 
         let (discipline_name, discipline_id) = if type_id == effect_type_id::DISCIPLINECHANGED {
             (
-                intern(
-                    segment
-                        .get(slash? + 1..braces[2])
-                        .unwrap_or("")
-                        .trim(),
-                ),
+                intern(segment.get(slash? + 1..braces[2]).unwrap_or("").trim()),
                 parse_i64!(segment.get(braces[2] + 1..end_braces[2]).unwrap_or("")),
             )
         } else {
@@ -415,8 +433,7 @@ impl LogParser {
                 })
             }
             _ => {
-                if (effect_type_id == effect_type_id::APPLYEFFECT
-                    || effect_type_id == effect_type_id::MODIFYCHARGES)
+                if (effect_type_id == effect_type_id::APPLYEFFECT || effect_type_id == effect_type_id::MODIFYCHARGES)
                     && memchr(b'(', segment.as_bytes()).is_some()
                 {
                     LogParser::parse_charges(segment)
@@ -432,9 +449,7 @@ impl LogParser {
                         ..Default::default()
                     })
                 } else {
-                    Some(Details {
-                        ..Default::default()
-                    })
+                    Some(Details { ..Default::default() })
                 }
             }
         }
@@ -492,9 +507,7 @@ impl LogParser {
         let is_reflect = memmem::find(inner_bytes, b"}(").is_some();
 
         // Parse amount (first number)
-        let amount_end = inner
-            .find(|c: char| !c.is_ascii_digit())
-            .unwrap_or(inner.len());
+        let amount_end = inner.find(|c: char| !c.is_ascii_digit()).unwrap_or(inner.len());
         let dmg_amount = parse_i32!(inner.get(..amount_end).unwrap_or(""));
 
         // Parse effective damage after ~
@@ -536,26 +549,22 @@ impl LogParser {
         };
 
         // Parse absorbed amount from nested (X absorbed {id})
-        let dmg_absorbed =
-            if let Some(absorbed_pos) = memchr::memmem::find(inner_bytes, b"{836045448945511}") {
-                let before_absorbed = inner.get(..absorbed_pos).unwrap_or("");
-                if let Some(nested_paren) = before_absorbed.rfind('(') {
-                    let num_section = before_absorbed
-                        .get(nested_paren + 1..)
-                        .unwrap_or("")
-                        .trim_start();
-                    // Extract only the leading digits
-                    let num_end = num_section
-                        .find(|c: char| !c.is_ascii_digit())
-                        .unwrap_or(num_section.len());
-                    Some(parse_i32!(num_section.get(..num_end).unwrap_or("")))
-                } else {
-                    Some(0)
-                }
+        let dmg_absorbed = if let Some(absorbed_pos) = memchr::memmem::find(inner_bytes, b"{836045448945511}") {
+            let before_absorbed = inner.get(..absorbed_pos).unwrap_or("");
+            if let Some(nested_paren) = before_absorbed.rfind('(') {
+                let num_section = before_absorbed.get(nested_paren + 1..).unwrap_or("").trim_start();
+                // Extract only the leading digits
+                let num_end = num_section
+                    .find(|c: char| !c.is_ascii_digit())
+                    .unwrap_or(num_section.len());
+                Some(parse_i32!(num_section.get(..num_end).unwrap_or("")))
             } else {
-                None
+                Some(0)
             }
-            .unwrap_or(0);
+        } else {
+            None
+        }
+        .unwrap_or(0);
         Some(Details {
             dmg_amount,
             is_crit,
@@ -609,9 +618,7 @@ impl LogParser {
         let is_crit = memchr(b'*', inner_bytes).is_some();
 
         // Parse heal amount (first number)
-        let amount_end = inner
-            .find(|c: char| !c.is_ascii_digit())
-            .unwrap_or(inner.len());
+        let amount_end = inner.find(|c: char| !c.is_ascii_digit()).unwrap_or(inner.len());
         let heal_amount = parse_i32!(inner.get(..amount_end).unwrap_or(""));
 
         // Parse effective heal after ~, default to heal_amount if not present
@@ -648,9 +655,7 @@ impl LogParser {
 
         // Parse count: number before "charges"
         let inner = segment.get(paren + 1..paren_end).unwrap_or("");
-        let count_end = inner
-            .find(|c: char| !c.is_ascii_digit())
-            .unwrap_or(inner.len());
+        let count_end = inner.find(|c: char| !c.is_ascii_digit()).unwrap_or(inner.len());
         let charges = parse_i32!(inner.get(..count_end).unwrap_or(""));
 
         // Parse ability ID

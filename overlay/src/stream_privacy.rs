@@ -1,5 +1,10 @@
 //! Private rendering for the OBS browser source.
-use std::{borrow::Cow, cell::Cell, collections::{HashMap, HashSet}, sync::{Mutex, OnceLock}};
+use std::{
+    borrow::Cow,
+    cell::Cell,
+    collections::HashMap,
+    sync::{Mutex, OnceLock},
+};
 
 thread_local! {
     static PRIVATE: Cell<bool> = const { Cell::new(false) };
@@ -27,11 +32,26 @@ use baras_types::StreamAliases;
 struct Aliases {
     templates: StreamAliases,
     mode: NameMode,
-    revealed: HashSet<i64>,
+    revealed: HashMap<i64, String>,
     names: HashMap<String, (usize, usize)>,
     counts: [usize; 4],
 }
 static ALIASES: OnceLock<Mutex<Aliases>> = OnceLock::new();
+
+/// A player from the encounter feeding the meters. The menu that can reveal
+/// this identity is drawn only in the local raid overlay.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObsPlayer {
+    pub id: i64,
+    pub name: String,
+    pub is_local: bool,
+}
+
+impl Aliases {
+    fn is_revealed(&self, id: i64, name: &str) -> bool {
+        self.revealed.get(&id).is_some_and(|revealed| revealed == name)
+    }
+}
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum NameMode {
@@ -48,33 +68,69 @@ pub fn revision() -> u64 {
 }
 
 pub fn mode() -> NameMode {
-    ALIASES.get_or_init(Mutex::default).lock()
-        .unwrap_or_else(|error| error.into_inner()).mode
+    ALIASES
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .mode
 }
 
 pub fn set_mode(mode: NameMode) {
-    ALIASES.get_or_init(Mutex::default).lock()
-        .unwrap_or_else(|error| error.into_inner()).mode = mode;
+    let mut state = ALIASES
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if mode == NameMode::Private {
+        state.revealed.clear();
+    }
+    state.mode = mode;
     REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
-pub fn is_revealed(id: i64) -> bool {
-    ALIASES.get_or_init(Mutex::default).lock()
-        .unwrap_or_else(|error| error.into_inner()).revealed.contains(&id)
+pub fn is_revealed(id: i64, name: &str) -> bool {
+    ALIASES
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .is_revealed(id, name)
 }
 
-pub fn toggle_player(id: i64) {
-    let mut state = ALIASES.get_or_init(Mutex::default).lock()
+pub fn toggle_player(id: i64, name: &str) {
+    let mut state = ALIASES
+        .get_or_init(Mutex::default)
+        .lock()
         .unwrap_or_else(|error| error.into_inner());
-    if !state.revealed.remove(&id) {
-        state.revealed.insert(id);
+    if state.mode != NameMode::Selected {
+        return;
+    }
+    if state.is_revealed(id, name) {
+        state.revealed.remove(&id);
+    } else {
+        state.revealed.insert(id, name.to_owned());
     }
     REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
+pub fn clear_reveals() {
+    let mut state = ALIASES
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if !state.revealed.is_empty() {
+        state.revealed.clear();
+        REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 pub fn game_role_icon(role: Option<Role>) -> Option<&'static crate::class_icons::ClassIcon> {
-    if !active() || !ALIASES.get_or_init(Mutex::default).lock()
-        .unwrap_or_else(|error| error.into_inner()).templates.use_game_role_icons {
+    if !active()
+        || !ALIASES
+            .get_or_init(Mutex::default)
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .templates
+            .use_game_role_icons
+    {
         return None;
     }
     crate::class_icons::get_role_icon(match role? {
@@ -85,13 +141,23 @@ pub fn game_role_icon(role: Option<Role>) -> Option<&'static crate::class_icons:
 }
 
 pub fn german() -> bool {
-    ALIASES.get_or_init(Mutex::default).lock()
-        .unwrap_or_else(|error| error.into_inner()).templates.german
+    ALIASES
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .templates
+        .german
 }
 
 pub fn set_templates(templates: StreamAliases) {
-    ALIASES.get_or_init(Mutex::default).lock()
-        .unwrap_or_else(|error| error.into_inner()).templates = templates;
+    let mut state = ALIASES
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if state.templates != templates {
+        state.templates = templates;
+        REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 pub fn alias(name: &str) -> Cow<'_, str> {
@@ -102,11 +168,13 @@ pub fn player_label(name: &str, role: Option<Role>, is_local: bool, id: Option<i
     if !active() || name.trim().is_empty() {
         return Cow::Borrowed(name);
     }
-    let mut state = ALIASES.get_or_init(Mutex::default)
-        .lock().unwrap_or_else(|error| error.into_inner());
+    let mut state = ALIASES
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     let reveal = match state.mode {
         NameMode::Private => is_local,
-        NameMode::Selected => is_local || id.is_some_and(|id| state.revealed.contains(&id)),
+        NameMode::Selected => is_local || id.is_some_and(|id| state.is_revealed(id, name)),
         NameMode::Public => true,
     };
     if reveal {
@@ -117,11 +185,16 @@ pub fn player_label(name: &str, role: Option<Role>, is_local: bool, id: Option<i
             None => return Cow::Borrowed(name),
         };
         // Reuse a leading symbol, including emoji variation selectors and joiners.
-        let symbol = template.trim_start()
-            .split_once("{n}").map_or(template.trim_start(), |(prefix, _)| prefix);
-        let end = symbol.find(|ch: char| ch.is_alphanumeric() || ch.is_whitespace())
+        let symbol = template
+            .trim_start()
+            .split_once("{n}")
+            .map_or(template.trim_start(), |(prefix, _)| prefix);
+        let end = symbol
+            .find(|ch: char| ch.is_alphanumeric() || ch.is_whitespace())
             .unwrap_or(symbol.len());
-        return if end == 0 { Cow::Borrowed(name) } else {
+        return if end == 0 {
+            Cow::Borrowed(name)
+        } else {
             Cow::Owned(format!("{} {name}", &symbol[..end]))
         };
     }

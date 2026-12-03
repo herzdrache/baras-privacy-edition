@@ -5,23 +5,23 @@ use std::collections::HashMap;
 
 use crate::api;
 use crate::components::{ToastSeverity, use_toast};
-use crate::types::{MAX_PROFILES, MetricType, OverlaySettings};
+use crate::types::{MAX_PROFILES, OverlaySettings};
 
 #[component]
 pub fn ProfilesSection(
     mut settings: Signal<OverlaySettings>,
     mut profile_names: Signal<Vec<String>>,
     mut active_profile: Signal<Option<String>>,
-    mut profile_dirty: Signal<bool>,
-    mut metric_overlays_enabled: Signal<HashMap<MetricType, bool>>,
-    mut personal_enabled: Signal<bool>,
-    mut raid_enabled: Signal<bool>,
+    mut overlays_enabled: Signal<std::collections::HashSet<String>>,
     mut overlays_visible: Signal<bool>,
+    profile_guard: super::draft::ProfileSwitchGuard,
 ) -> Element {
     let mut new_profile_name = use_signal(String::new);
     let mut profile_status = use_signal(String::new);
     let mut renaming_profile: Signal<Option<String>> = use_signal(|| None);
     let mut rename_input = use_signal(String::new);
+    let mut deleting_profile: Signal<Option<String>> = use_signal(|| None);
+    let mut overwriting_profile: Signal<Option<String>> = use_signal(|| None);
     let mut toast = use_toast();
 
     let mut role_defaults: Signal<HashMap<String, String>> = use_signal(HashMap::new);
@@ -31,6 +31,7 @@ pub fn ProfilesSection(
 
     rsx! {
         div { class: "settings-section",
+            h4 { "Profiles" }
             div { class: "collapsible-content",
                 // Profile list
                 div { class: "profile-list",
@@ -39,6 +40,7 @@ pub fn ProfilesSection(
                                 let profile_name = name.clone();
                                 let is_active = active_profile().as_ref() == Some(&profile_name);
                                 let is_renaming = renaming_profile().as_ref() == Some(&profile_name);
+                                let only_profile = profile_names().len() <= 1;
                                 rsx! {
                                     div {
                                         key: "{profile_name}",
@@ -90,52 +92,67 @@ pub fn ProfilesSection(
                                                     let pname = profile_name.clone();
                                                     move |_| {
                                                         let pname = pname.clone();
-                                                        spawn(async move {
+                                                        profile_guard.confirm(move |_| { let pname = pname.clone(); spawn(async move {
                                                             if let Err(err) = api::load_profile(&pname).await {
                                                                 toast.show(format!("Failed to load profile: {}", err), ToastSeverity::Normal);
                                                             } else {
                                                                 active_profile.set(Some(pname.clone()));
-                                                                profile_dirty.set(false);
                                                                 profile_status.set(format!("Loaded '{}'", pname));
                                                                 if let Some(config) = api::get_config().await {
                                                                     settings.set(config.overlay_settings);
                                                                 }
                                                                 if let Some(status) = api::get_overlay_status().await {
-                                                                    let new_map: HashMap<MetricType, bool> = MetricType::all()
-                                                                        .iter()
-                                                                        .map(|ot| (*ot, status.enabled.contains(&ot.config_key().to_string())))
-                                                                        .collect();
-                                                                    metric_overlays_enabled.set(new_map);
-                                                                    personal_enabled.set(status.personal_enabled);
-                                                                    raid_enabled.set(status.raid_enabled);
                                                                     overlays_visible.set(status.overlays_visible);
+                                                                    overlays_enabled.set(status.enabled);
                                                                 }
                                                             }
-                                                        });
+                                                        }); });
                                                     }
                                                 },
                                                 if is_active { "Active" } else { "Load" }
                                             }
-                                            // Save button
-                                            button {
-                                                class: "btn btn-small btn-update",
-                                                title: "Overwrite profile with current settings",
-                                                onclick: {
-                                                    let pname = profile_name.clone();
-                                                    move |_| {
-                                                        let pname = pname.clone();
-                                                        spawn(async move {
-                                                            if let Err(err) = api::save_profile(&pname).await {
-                                                                toast.show(format!("Failed to save profile: {}", err), ToastSeverity::Normal);
-                                                            } else {
-                                                                active_profile.set(Some(pname.clone()));
-                                                                profile_dirty.set(false);
-                                                                profile_status.set(format!("Saved '{}'", pname));
+                                            // Save button; overwriting a profile that isn't the open one is confirmed inline
+                                            {
+                                                let confirming = overwriting_profile().as_ref() == Some(&profile_name);
+                                                rsx! {
+                                                    if confirming { "Overwrite?" }
+                                                    button {
+                                                        class: "btn btn-small btn-update",
+                                                        title: "Save the current overlays, positions and styles into this profile",
+                                                        onclick: {
+                                                            let pname = profile_name.clone();
+                                                            move |_| {
+                                                                let pname = pname.clone();
+                                                                if !is_active && !confirming {
+                                                                    overwriting_profile.set(Some(pname));
+                                                                    return;
+                                                                }
+                                                                overwriting_profile.set(None);
+                                                                spawn(async move {
+                                                                    if let Err(err) = api::save_profile(&pname).await {
+                                                                        toast.show(format!("Failed to save profile: {}", err), ToastSeverity::Normal);
+                                                                    } else {
+                                                                        active_profile.set(Some(pname.clone()));
+                                                                        profile_status.set(format!("Saved '{}'", pname));
+                                                                    }
+                                                                });
                                                             }
-                                                        });
+                                                        },
+                                                        if confirming {
+                                                            "Yes"
+                                                        } else {
+                                                            i { class: "fa-solid fa-floppy-disk" }
+                                                            " Save to profile"
+                                                        }
                                                     }
-                                                },
-                                                "Save"
+                                                    if confirming {
+                                                        button {
+                                                            class: "btn btn-small",
+                                                            onclick: move |_| overwriting_profile.set(None),
+                                                            "No"
+                                                        }
+                                                    }
+                                                }
                                             }
                                             // Rename button
                                             button {
@@ -150,26 +167,53 @@ pub fn ProfilesSection(
                                                 },
                                                 i { class: "fa-solid fa-pen" }
                                             }
-                                            // Delete button
-                                            button {
-                                                class: "btn btn-small btn-delete",
-                                                title: "Delete profile",
-                                                onclick: {
-                                                    let pname = profile_name.clone();
-                                                    move |_| {
-                                                        let pname = pname.clone();
-                                                        spawn(async move {
-                                                            if let Err(err) = api::delete_profile(&pname).await {
-                                                                toast.show(format!("Failed to delete profile: {}", err), ToastSeverity::Normal);
-                                                            } else {
-                                                                profile_names.set(api::get_profile_names().await);
-                                                                active_profile.set(api::get_active_profile().await);
-                                                                profile_status.set(format!("Deleted '{}'", pname));
-                                                            }
-                                                        });
-                                                    }
-                                                },
-                                                i { class: "fa-solid fa-trash" }
+                                            // Delete button, confirmed inline
+                                            if deleting_profile().as_ref() == Some(&profile_name) {
+                                                "Delete?"
+                                                button {
+                                                    class: "btn btn-small btn-delete",
+                                                    onclick: {
+                                                        let pname = profile_name.clone();
+                                                        move |_| {
+                                                            let pname = pname.clone();
+                                                            deleting_profile.set(None);
+                                                            spawn(async move {
+                                                                if let Err(err) = api::delete_profile(&pname).await {
+                                                                    toast.show(format!("Failed to delete profile: {}", err), ToastSeverity::Normal);
+                                                                } else {
+                                                                    profile_names.set(api::get_profile_names().await);
+                                                                    active_profile.set(api::get_active_profile().await);
+                                                                    profile_status.set(format!("Deleted '{}'", pname));
+                                                                    // Deleting the open profile switches to another one
+                                                                    if let Some(config) = api::get_config().await {
+                                                                        settings.set(config.overlay_settings);
+                                                                    }
+                                                                    if let Some(status) = api::get_overlay_status().await {
+                                                                        overlays_visible.set(status.overlays_visible);
+                                                                        overlays_enabled.set(status.enabled);
+                                                                    }
+                                                                }
+                                                            });
+                                                        }
+                                                    },
+                                                    "Yes"
+                                                }
+                                                button {
+                                                    class: "btn btn-small",
+                                                    onclick: move |_| deleting_profile.set(None),
+                                                    "No"
+                                                }
+                                            } else {
+                                                button {
+                                                    class: "btn btn-small btn-delete",
+                                                    title: if only_profile { "The last profile can't be deleted" } else { "Delete profile" },
+                                                    disabled: only_profile,
+                                                    onclick: {
+                                                        let pname = profile_name.clone();
+                                                        move |_| deleting_profile.set(Some(pname.clone()))
+                                                    },
+                                                    i { class: "fa-solid fa-trash" }
+                                                }
                                             }
                                         }
                                     }
@@ -196,7 +240,7 @@ pub fn ProfilesSection(
                             input {
                                 r#type: "text",
                                 class: "profile-name-input",
-                                placeholder: "{suggested_name}",
+                                placeholder: "New profile name…",
                                 maxlength: "32",
                                 value: new_profile_name,
                                 oninput: move |e| new_profile_name.set(e.value()),
@@ -222,7 +266,6 @@ pub fn ProfilesSection(
                                             profile_names.set(api::get_profile_names().await);
                                             active_profile.set(Some(name.clone()));
                                             new_profile_name.set(String::new());
-                                            profile_dirty.set(false);
                                             profile_status.set(format!("Created '{}'", name));
                                         }
                                     });
@@ -240,45 +283,46 @@ pub fn ProfilesSection(
                     p { class: "profile-status", "{profile_status}" }
                 }
 
-                // Role default profiles
-                if !profile_names().is_empty() {
-                    div { class: "role-defaults-section",
-                        div { class: "role-defaults-header",
-                            "Role Defaults"
-                        }
-                        p { class: "hint compact", "Auto-switch profile when your role changes" }
-                        for (role, label) in [("Tank", "Tank"), ("Healer", "Healer"), ("Dps", "DPS")] {
-                            {
-                                let current_default = role_defaults().get(role).cloned().unwrap_or_default();
-                                let role_key = role.to_string();
-                                rsx! {
-                                    div { class: "role-default-row",
-                                        label { class: "role-default-label", "{label}" }
-                                        select {
-                                            class: "role-default-select",
-                                            value: "{current_default}",
-                                            onchange: {
-                                                let role_key = role_key.clone();
-                                                move |e: Event<FormData>| {
-                                                    let selected = e.value();
-                                                    let role = role_key.clone();
-                                                    spawn(async move {
-                                                        let profile = if selected.is_empty() { None } else { Some(selected.as_str()) };
-                                                        if let Err(err) = api::set_default_profile_for_role(&role, profile).await {
-                                                            toast.show(format!("Failed to set default: {}", err), ToastSeverity::Normal);
-                                                        } else {
-                                                            role_defaults.set(api::get_default_profiles_per_role().await);
-                                                        }
-                                                    });
-                                                }
-                                            },
-                                            option { value: "", "None" }
-                                            for pname in profile_names().iter() {
-                                                option {
-                                                    value: "{pname}",
-                                                    selected: current_default == *pname,
-                                                    "{pname}"
-                                                }
+            }
+        }
+
+        // Role default profiles, in their own card
+        if !profile_names().is_empty() {
+            div { class: "settings-section",
+                h4 { "Role Defaults" }
+                p { class: "hint", "Auto-switch profile when your role changes" }
+                div { class: "role-defaults-section",
+                    for (role, label) in [("Tank", "Tank"), ("Healer", "Healer"), ("Dps", "DPS")] {
+                        {
+                            let current_default = role_defaults().get(role).cloned().unwrap_or_default();
+                            let role_key = role.to_string();
+                            rsx! {
+                                div { class: "role-default-row",
+                                    label { class: "role-default-label", "{label}" }
+                                    select {
+                                        class: "role-default-select",
+                                        value: "{current_default}",
+                                        onchange: {
+                                            let role_key = role_key.clone();
+                                            move |e: Event<FormData>| {
+                                                let selected = e.value();
+                                                let role = role_key.clone();
+                                                spawn(async move {
+                                                    let profile = if selected.is_empty() { None } else { Some(selected.as_str()) };
+                                                    if let Err(err) = api::set_default_profile_for_role(&role, profile).await {
+                                                        toast.show(format!("Failed to set default: {}", err), ToastSeverity::Normal);
+                                                    } else {
+                                                        role_defaults.set(api::get_default_profiles_per_role().await);
+                                                    }
+                                                });
+                                            }
+                                        },
+                                        option { value: "", "None" }
+                                        for pname in profile_names().iter() {
+                                            option {
+                                                value: "{pname}",
+                                                selected: current_default == *pname,
+                                                "{pname}"
                                             }
                                         }
                                     }

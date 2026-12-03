@@ -6,11 +6,9 @@
 use hashbrown::HashSet;
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::{
-    ChallengeDefinition, Condition, CounterCondition, CounterDefinition, PhaseDefinition, Trigger,
-};
-use crate::dsl::audio::AudioConfig;
+use super::{ChallengeDefinition, Condition, CounterCondition, CounterDefinition, PhaseDefinition, Trigger};
 use crate::combat_log::Position;
+use crate::dsl::audio::AudioConfig;
 use crate::dsl::triggers::{PositionConstraint, matches_position_constraints};
 use crate::game_data::Difficulty;
 use baras_types::{AlertTrigger, EffectSelector};
@@ -71,6 +69,10 @@ pub struct AreaConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timer_start: Option<OperationTimerStart>,
 
+    /// Ends trash combat that the game never exits (e.g., Story Draxus lead-up).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub combat_end: Option<TrashCombatEnd>,
+
     /// Timed-run achievement limit in minutes. Only the operation's highest
     /// difficulty has a timed run (R-4's is Veteran because it has no Master).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -93,9 +95,25 @@ impl OperationTimerStart {
     pub fn matches(&self, difficulty: Option<Difficulty>, position: Position) -> bool {
         matches_position_constraints(&self.position, Some(position), Some(position))
             && (self.difficulties.is_empty()
-                || difficulty.is_some_and(|d| {
-                    self.difficulties.iter().any(|key| d.matches_config_key(key))
-                }))
+                || difficulty.is_some_and(|d| self.difficulties.iter().any(|key| d.matches_config_key(key))))
+    }
+}
+
+/// Trash combat ends when one of `final_kills` dies and the only live NPCs left
+/// are `lingering` ones (NPCs the raid leaves alive that hold it in combat).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TrashCombatEnd {
+    /// Difficulties this applies to. Empty = all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub difficulties: Vec<String>,
+    pub final_kills: Vec<i64>,
+    pub lingering: Vec<i64>,
+}
+
+impl TrashCombatEnd {
+    pub fn applies_to(&self, difficulty: Option<Difficulty>) -> bool {
+        self.difficulties.is_empty()
+            || difficulty.is_some_and(|d| self.difficulties.iter().any(|key| d.matches_config_key(key)))
     }
 }
 
@@ -242,17 +260,12 @@ impl ShieldDefinition {
             return self.total;
         };
         for entry in &self.hp {
-            if let Some(req_size) = entry.group_size {
-                if diff.group_size() != req_size {
-                    continue;
-                }
-            }
-            if !entry.difficulties.is_empty()
-                && !entry
-                    .difficulties
-                    .iter()
-                    .any(|d| diff.matches_config_key(d))
+            if let Some(req_size) = entry.group_size
+                && diff.group_size() != req_size
             {
+                continue;
+            }
+            if !entry.difficulties.is_empty() && !entry.difficulties.iter().any(|d| diff.matches_config_key(d)) {
                 continue;
             }
             return entry.total;
@@ -313,9 +326,9 @@ pub struct EntityDefinition {
     pub pushes_at: Option<f32>,
 
     /// Only one live instance of this entity can exist per pull. Seeing a
-    /// second live instance during a victory-trigger encounter means the boss
-    /// reset (e.g. Zorn & Toth pulled with a player outside the arena), which
-    /// splits the encounter since no wipe/victory would otherwise end it.
+    /// second live instance mid-encounter means the boss reset (e.g. Zorn &
+    /// Toth pulled with a player outside the arena), which splits the
+    /// encounter since no wipe/victory would otherwise end it.
     #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
     pub single_instance: bool,
 }
@@ -423,6 +436,16 @@ pub struct BossEncounterDefinition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encounter_trigger_fallback_secs: Option<f32>,
 
+    /// Replay maps: one entry per floor or room the fight uses
+    #[serde(default, alias = "map", skip_serializing_if = "Vec::is_empty")]
+    pub maps: Vec<baras_types::MapDefinition>,
+
+    /// Images of the area's map pages this boss is fought on (`just bake-boss-maps`).
+    /// Without own `maps`, the replay draws the boss on these instead of on
+    /// every page of the area; empty = every page.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub map_pages: Vec<String>,
+
     // ─── Mechanics ───────────────────────────────────────────────────────────
     /// Phase definitions
     #[serde(default, alias = "phase", skip_serializing_if = "Vec::is_empty")]
@@ -447,25 +470,46 @@ pub struct BossEncounterDefinition {
     pub notes: Option<String>,
 
     // ─── Victory Trigger (for special encounters) ────────────────────────────
-    /// Whether this boss requires an explicit victory trigger before ExitCombat is honored.
-    /// Used for encounters like Coratanni where the boss doesn't die but an ability signals victory.
-    #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
-    pub has_victory_trigger: bool,
-
-    /// The trigger that signals victory for has_victory_trigger encounters.
-    /// When this fires, subsequent ExitCombat events will end the encounter as a success.
+    /// Decides success: when set, the pull is a kill only if this fired (kill
+    /// targets no longer decide it). Fires on a matching event, or for a
+    /// `combat_end` branch, once the encounter has ended for good. Pull
+    /// boundaries are untouched unless `hold_combat_until_victory` is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub victory_trigger: Option<super::triggers::Trigger>,
+
+    /// Keep the pull open until the victory trigger fires: ExitCombat, the
+    /// inactivity timeout and re-entering combat don't end it (a medcenter
+    /// revive or a full wipe still does). For fights that drop combat mid-pull
+    /// (e.g. Coratanni's two ships).
+    #[serde(
+        default,
+        alias = "has_victory_trigger",
+        skip_serializing_if = "crate::serde_defaults::is_false"
+    )]
+    pub hold_combat_until_victory: bool,
 
     /// Difficulties the victory trigger applies to (empty = all difficulties).
     /// Used for encounters like Trandoshan Squad where victory conditions differ by difficulty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub victory_trigger_difficulties: Vec<String>,
 
+    /// The victory trigger can fire before the fight is settled (the Ultimate
+    /// Hunter reaches his health floor, then casts a raid-wide kill): a group
+    /// left with nobody standing has wiped, whatever fired before or after.
+    /// Off by default, where a group may die after a real kill (e.g. to leave
+    /// a combat that adds keep alive).
+    #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
+    pub wipe_revokes_victory: bool,
+
     /// State conditions that must be satisfied for the victory trigger to fire.
     /// Implicitly AND'd — all conditions must be true.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub victory_conditions: Vec<Condition>,
+
+    // ─── Parsely ─────────────────────────────────────────────────────────────
+    /// Boss slug on parsely.io (`/api/names`), for percentile ratings
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parsely_slug: Option<String>,
 
     // ─── Final Boss ──────────────────────────────────────────────────────────
     /// Whether this is the final boss of an operation.
@@ -499,16 +543,20 @@ impl Default for BossEncounterDefinition {
             entities: Vec::new(),
             encounter_trigger: None,
             encounter_trigger_fallback_secs: None,
+            maps: Vec::new(),
+            map_pages: Vec::new(),
             phases: Vec::new(),
             counters: Vec::new(),
             timers: Vec::new(),
             challenges: Vec::new(),
             notes: None,
-            has_victory_trigger: false,
             victory_trigger: None,
+            hold_combat_until_victory: false,
             victory_trigger_difficulties: Vec::new(),
+            wipe_revokes_victory: false,
             victory_conditions: Vec::new(),
             is_final_boss: false,
+            parsely_slug: None,
             is_optional_boss: false,
             all_npc_ids: HashSet::new(),
         }
@@ -538,6 +586,10 @@ pub struct BossTimerDefinition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_text: Option<String>,
 
+    /// Free-text note shown in the editor only; never read at runtime
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+
     /// What triggers this timer (includes source/target filters)
     pub trigger: crate::timers::TimerTrigger,
 
@@ -550,10 +602,7 @@ pub struct BossTimerDefinition {
     pub is_alert: bool,
 
     /// When to fire an alert: on timer start, on timer expire, or never
-    #[serde(
-        default,
-        skip_serializing_if = "crate::serde_defaults::is_alert_trigger_none"
-    )]
+    #[serde(default, skip_serializing_if = "crate::serde_defaults::is_alert_trigger_none")]
     pub alert_on: AlertTrigger,
 
     /// Custom alert text (None = use timer name)
@@ -739,10 +788,7 @@ impl BossTimerDefinition {
     ) -> crate::timers::TimerDefinition {
         crate::timers::TimerDefinition {
             id: self.id.clone(),
-            name: self
-                .display_text
-                .clone()
-                .unwrap_or_else(|| self.name.clone()),
+            name: self.display_text.clone().unwrap_or_else(|| self.name.clone()),
             enabled: self.enabled,
             trigger: self.trigger.clone(),
             duration_secs: self.duration_secs,
@@ -795,10 +841,10 @@ impl BossTimerDefinition {
 /// Strip group size suffix from a difficulty key (e.g., "veteran_8" -> "veteran")
 fn strip_group_size_suffix(key: &str) -> &str {
     for suffix in ["_8", "_16", "_4"] {
-        if let Some(base) = key.strip_suffix(suffix) {
-            if matches!(base, "story" | "veteran" | "master") {
-                return base;
-            }
+        if let Some(base) = key.strip_suffix(suffix)
+            && matches!(base, "story" | "veteran" | "master")
+        {
+            return base;
         }
     }
     key
@@ -832,9 +878,7 @@ impl BossEncounterDefinition {
 
     /// Get an entity by name (case-insensitive)
     pub fn entity_by_name(&self, name: &str) -> Option<&EntityDefinition> {
-        self.entities
-            .iter()
-            .find(|e| e.name.eq_ignore_ascii_case(name))
+        self.entities.iter().find(|e| e.name.eq_ignore_ascii_case(name))
     }
 
     /// Get the entity that contains a given NPC ID
@@ -900,11 +944,7 @@ impl BossEncounterDefinition {
     }
 
     pub fn build_indexes(&mut self) {
-        self.all_npc_ids = self
-            .entities
-            .iter()
-            .flat_map(|e| e.ids.iter().copied())
-            .collect();
+        self.all_npc_ids = self.entities.iter().flat_map(|e| e.ids.iter().copied()).collect();
         self.validate_triggers();
     }
 
@@ -913,10 +953,8 @@ impl BossEncounterDefinition {
     fn validate_triggers(&self) {
         // Validate counter triggers
         for counter in &self.counters {
-            let triggers: &[(&str, &crate::dsl::Trigger)] = &[
-                ("increment_on", &counter.increment_on),
-                ("reset_on", &counter.reset_on),
-            ];
+            let triggers: &[(&str, &crate::dsl::Trigger)] =
+                &[("increment_on", &counter.increment_on), ("reset_on", &counter.reset_on)];
             for (field, trigger) in triggers {
                 if let Some(kind) = trigger.contains_unsupported_for_counters_phases() {
                     tracing::warn!(
@@ -928,25 +966,22 @@ impl BossEncounterDefinition {
                     );
                 }
             }
-            if let Some(ref dec_trigger) = counter.decrement_on {
-                if let Some(kind) = dec_trigger.contains_unsupported_for_counters_phases() {
-                    tracing::warn!(
-                        boss = %self.id,
-                        counter = %counter.id,
-                        field = "decrement_on",
-                        trigger_type = %kind,
-                        "Counter trigger type is not supported (only works for timers) and will never fire"
-                    );
-                }
+            if let Some(ref dec_trigger) = counter.decrement_on
+                && let Some(kind) = dec_trigger.contains_unsupported_for_counters_phases()
+            {
+                tracing::warn!(
+                    boss = %self.id,
+                    counter = %counter.id,
+                    field = "decrement_on",
+                    trigger_type = %kind,
+                    "Counter trigger type is not supported (only works for timers) and will never fire"
+                );
             }
         }
 
         // Validate phase triggers
         for phase in &self.phases {
-            if let Some(kind) = phase
-                .start_trigger
-                .contains_unsupported_for_counters_phases()
-            {
+            if let Some(kind) = phase.start_trigger.contains_unsupported_for_counters_phases() {
                 tracing::warn!(
                     boss = %self.id,
                     phase = %phase.id,
@@ -955,27 +990,45 @@ impl BossEncounterDefinition {
                     "Phase trigger type is not supported (only works for timers) and will never fire"
                 );
             }
-            if let Some(ref end_trigger) = phase.end_trigger {
-                if let Some(kind) = end_trigger.contains_unsupported_for_counters_phases() {
-                    tracing::warn!(
-                        boss = %self.id,
-                        phase = %phase.id,
-                        field = "end_trigger",
-                        trigger_type = %kind,
-                        "Phase trigger type is not supported (only works for timers) and will never fire"
-                    );
-                }
+            if let Some(ref end_trigger) = phase.end_trigger
+                && let Some(kind) = end_trigger.contains_unsupported_for_counters_phases()
+            {
+                tracing::warn!(
+                    boss = %self.id,
+                    phase = %phase.id,
+                    field = "end_trigger",
+                    trigger_type = %kind,
+                    "Phase trigger type is not supported (only works for timers) and will never fire"
+                );
             }
         }
 
         // Validate victory trigger
-        if let Some(ref trigger) = self.victory_trigger {
-            if let Some(kind) = trigger.contains_unsupported_for_victory() {
+        if let Some(ref trigger) = self.victory_trigger
+            && let Some(kind) = trigger.contains_unsupported_for_victory()
+        {
+            tracing::warn!(
+                boss = %self.id,
+                field = "victory_trigger",
+                trigger_type = %kind,
+                "Victory trigger type is not supported and will never fire"
+            );
+        }
+
+        if self.hold_combat_until_victory && self.victory_trigger.is_none() {
+            tracing::warn!(
+                boss = %self.id,
+                "hold_combat_until_victory without a victory_trigger never releases the pull"
+            );
+        }
+
+        for name in self.victory_conditions.iter().flat_map(Condition::entity_names) {
+            if !self.entities.iter().any(|e| e.name == name) {
                 tracing::warn!(
                     boss = %self.id,
-                    field = "victory_trigger",
-                    trigger_type = %kind,
-                    "Victory trigger type is not supported and will never fire"
+                    field = "victory_conditions",
+                    entity = %name,
+                    "names no entity of this boss"
                 );
             }
         }
@@ -1138,7 +1191,11 @@ mod timer_start_tests {
         let t = timer_start("r4_anomaly.toml");
         let vm = Some(Difficulty::Veteran8);
         assert!(t.matches(vm, pos(286.10, 14.86, 427.36)));
-        for safe in [pos(355.53, 17.67, 427.10), pos(292.89, 15.91, 427.10), pos(288.22, 15.46, 427.35)] {
+        for safe in [
+            pos(355.53, 17.67, 427.10),
+            pos(292.89, 15.91, 427.10),
+            pos(288.22, 15.46, 427.35),
+        ] {
             assert!(!t.matches(vm, safe));
         }
         assert!(!t.matches(vm, pos(257.13, 10.68, 397.45)), "lower elevator level");
@@ -1163,10 +1220,18 @@ mod timer_start_tests {
     fn dxun_corridor_master_only() {
         let t = timer_start("dxun.toml");
         let mm = Some(Difficulty::Master8);
-        for crossed in [pos(-337.78, 133.43, 0.40), pos(-334.27, 135.01, 0.0), pos(-331.38, 143.21, 1.01)] {
+        for crossed in [
+            pos(-337.78, 133.43, 0.40),
+            pos(-334.27, 135.01, 0.0),
+            pos(-331.38, 143.21, 1.01),
+        ] {
             assert!(t.matches(mm, crossed));
         }
-        for safe in [pos(-347.05, 153.49, -0.09), pos(-351.65, 154.32, 0.18), pos(-347.04, 156.62, 0.06)] {
+        for safe in [
+            pos(-347.05, 153.49, -0.09),
+            pos(-351.65, 154.32, 0.18),
+            pos(-347.04, 156.62, 0.06),
+        ] {
             assert!(!t.matches(mm, safe));
         }
         assert!(!t.matches(Some(Difficulty::Veteran8), pos(-337.78, 133.43, 0.40)));

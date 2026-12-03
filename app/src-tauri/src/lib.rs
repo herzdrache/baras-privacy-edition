@@ -11,16 +11,18 @@
 
 mod audio;
 mod commands;
+#[cfg(target_os = "linux")]
+mod desktop_entry;
 mod hotkeys;
 mod logging;
 pub mod overlay;
+mod preview;
 
 mod router;
 pub mod service;
 pub mod state;
 mod stream_overlay;
 mod tray;
-
 
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
@@ -31,6 +33,32 @@ use router::spawn_overlay_router;
 use service::{CombatService, OverlayUpdate, ServiceHandle};
 use tauri::Manager;
 use tauri_plugin_window_state::{AppHandleExt, StateFlags};
+
+/// Debug builds started with this set ignore the saved window size (`just dev-small`)
+#[cfg(debug_assertions)]
+const SKIP_WINDOW_STATE_ENV: &str = "BARAS_SKIP_WINDOW_STATE";
+
+/// `just ui-record`: a debug build started with this set runs the named script
+/// in the page before the frontend starts (it records ui-check's fixture)
+#[cfg(debug_assertions)]
+const UI_RECORD_SCRIPT_ENV: &str = "BARAS_UI_RECORD_SCRIPT";
+
+#[cfg(debug_assertions)]
+fn ui_record_plugin() -> Option<tauri::plugin::TauriPlugin<tauri::Wry>> {
+    let script = std::fs::read_to_string(std::env::var_os(UI_RECORD_SCRIPT_ENV)?).ok()?;
+    Some(tauri::plugin::Builder::new("ui-record").js_init_script(script).build())
+}
+
+fn window_state_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    let builder = tauri_plugin_window_state::Builder::default().with_state_flags(window_state_flags());
+    #[cfg(debug_assertions)]
+    let builder = if std::env::var_os(SKIP_WINDOW_STATE_ENV).is_some() {
+        builder.with_denylist(&["main"])
+    } else {
+        builder
+    };
+    builder.build()
+}
 
 /// Returns the window state flags to save/restore.
 ///
@@ -75,9 +103,7 @@ fn spawn_auto_show_overlays(overlay_state: SharedOverlayState, service_handle: S
 
         // Seed the game_running state before any overlay decisions.
         // The continuous process monitor will take over once tailing starts.
-        let game_running = service::process_monitor::is_game_running()
-            .await
-            .unwrap_or(true); // safe default: assume running if check fails
+        let game_running = service::process_monitor::is_game_running().await.unwrap_or(true); // safe default: assume running if check fails
         service_handle
             .shared
             .game_running
@@ -87,12 +113,10 @@ fn spawn_auto_show_overlays(overlay_state: SharedOverlayState, service_handle: S
         // The initial file parse may have completed during our delay, revealing a stale
         // or empty session. In that case, skip showing overlays and mark the auto-hide
         // as active so they restore when the session becomes live.
-        if config.overlay_settings.hide_when_not_live {
-            if service_handle.shared.is_session_not_live().await {
-                service_handle.shared.auto_hide.set_session_not_live(true);
-                service_handle.shared.auto_hide.set_not_live(true);
-                return;
-            }
+        if config.overlay_settings.hide_when_not_live && service_handle.shared.is_session_not_live().await {
+            service_handle.shared.auto_hide.set_session_not_live(true);
+            service_handle.shared.auto_hide.set_not_live(true);
+            return;
         }
 
         // Use OverlayManager to show all enabled overlays
@@ -131,8 +155,10 @@ pub fn run() {
     let mut builder = tauri::Builder::default();
 
     // Single instance plugin - must be registered FIRST to catch duplicate launches early
+    // A redirected config directory is a development copy: let it run beside
+    // the installed one instead of handing focus to it.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    {
+    if !baras_core::paths::is_overridden() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             // Focus existing window when second instance attempts to launch
             if let Some(window) = app.get_webview_window("main") {
@@ -143,13 +169,15 @@ pub fn run() {
         }));
     }
 
+    #[cfg(debug_assertions)]
+    let builder = match ui_record_plugin() {
+        Some(plugin) => builder.plugin(plugin),
+        None => builder,
+    };
+
     builder
         .plugin(tauri_plugin_process::init())
-        .plugin(
-            tauri_plugin_window_state::Builder::default()
-                .with_state_flags(window_state_flags())
-                .build(),
-        )
+        .plugin(window_state_plugin())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -170,6 +198,9 @@ pub fn run() {
                     tracing::error!(error = %e, "Failed to clear data directory");
                 }
 
+                // Scan font coverage off the main thread so the settings font picker fills instantly
+                std::thread::spawn(baras_overlay::available_font_families);
+
                 // Create and spawn the combat service (includes audio service)
                 let (service, handle, icon_cache) =
                     CombatService::new(app.handle().clone(), overlay_tx, audio_tx, audio_rx);
@@ -177,6 +208,7 @@ pub fn run() {
 
                 // Store the service handle for commands
                 app.handle().manage(handle.clone());
+                app.handle().manage(icon_cache.clone());
 
                 // Restore the optional web overlay server before native
                 // overlays are auto-shown and publish their first frames.
@@ -207,16 +239,14 @@ pub fn run() {
                 spawn_auto_show_overlays(overlay_state.clone(), handle.clone());
 
                 // Register global hotkeys (not supported on Wayland)
-                hotkeys::spawn_register_hotkeys(
-                    app.handle().clone(),
-                    overlay_state.clone(),
-                    handle,
-                );
+                hotkeys::spawn_register_hotkeys(app.handle().clone(), overlay_state.clone(), handle);
 
                 // Set up system tray
                 let _ = tray::setup_tray(app.handle());
+                #[cfg(target_os = "linux")]
+                desktop_entry::repair_if_stale();
 
-               Ok(())
+                Ok(())
             }
         })
         .manage(overlay_state)
@@ -228,11 +258,7 @@ pub fn run() {
                 let minimize_to_tray = window
                     .app_handle()
                     .try_state::<ServiceHandle>()
-                    .map(|handle| {
-                        tauri::async_runtime::block_on(async {
-                            handle.config().await.minimize_to_tray
-                        })
-                    })
+                    .map(|handle| tauri::async_runtime::block_on(async { handle.config().await.minimize_to_tray }))
                     .unwrap_or(true);
 
                 if minimize_to_tray {
@@ -256,33 +282,38 @@ pub fn run() {
             commands::toggle_move_mode,
             commands::toggle_raid_rearrange,
             commands::list_system_fonts,
+            commands::set_ui_zoom,
             commands::set_overlay_font_family,
             commands::set_overlay_fps,
             commands::get_overlay_status,
             commands::refresh_overlay_settings,
             commands::reset_overlay_position,
             commands::preview_overlay_settings,
+            commands::preview_overlay_entry,
             commands::set_web_overlay_enabled,
+            commands::get_web_overlay_url,
+            commands::open_privacy_profile_folder,
+            commands::rotate_web_overlay_token,
             commands::save_stream_aliases,
             commands::clear_raid_registry,
-            commands::swap_raid_slots,
-            commands::remove_raid_slot,
+            commands::detect_raid_names,
             commands::start_operation_timer,
             commands::stop_operation_timer,
             commands::reset_operation_timer,
             commands::enable_screen_capture,
             // Service commands
             commands::get_log_files,
-            commands::start_tailing,
-            commands::stop_tailing,
             commands::refresh_log_index,
             commands::restart_watcher,
             commands::get_log_directory_size,
             commands::get_log_file_count,
             commands::refresh_file_sizes,
-            commands::get_tailing_status,
+            commands::set_archive_directory,
+            commands::retry_archive_move,
+            commands::pick_archive_directory,
+            commands::get_archive_directory,
+            commands::is_onedrive_path,
             commands::get_watching_status,
-            commands::get_current_metrics,
             commands::get_config,
             commands::update_config,
             commands::is_wayland_session,
@@ -292,8 +323,10 @@ pub fn run() {
             commands::get_pull_history_overview,
             commands::get_boss_pulls,
             commands::get_pvp_matches,
+            commands::get_dummy_parses,
             commands::get_operation_runs,
             commands::get_operation_run,
+            commands::get_session_run_links,
             commands::set_run_meta,
             commands::start_history_backfill,
             commands::cancel_history_backfill,
@@ -332,7 +365,6 @@ pub fn run() {
             // Profile commands
             commands::get_profile_names,
             commands::get_active_profile,
-            commands::is_profile_dirty,
             commands::save_profile,
             commands::load_profile,
             commands::delete_profile,
@@ -344,12 +376,15 @@ pub fn run() {
             commands::fetch_area_bosses,
             commands::create_area,
             commands::create_boss,
+            commands::delete_boss,
+            commands::delete_area,
             commands::create_encounter_item,
             commands::update_encounter_item,
             commands::set_all_timer_roles,
             commands::delete_encounter_item,
             commands::duplicate_encounter_timer,
             commands::update_boss_notes,
+            commands::update_boss_maps,
             commands::update_boss_enabled,
             commands::update_boss_is_final_boss,
             commands::get_area_bosses_for_notes,
@@ -357,15 +392,15 @@ pub fn run() {
             // Encounter export/import
             commands::export_encounter_toml,
             commands::save_export_file,
-            commands::read_import_file,
+            commands::pick_import_toml,
             commands::preview_import_encounter,
             commands::import_encounter_toml,
             // Effect editor commands
             commands::get_effect_definitions,
             commands::update_effect_definition,
+            commands::set_effect_toggles,
             commands::create_effect_definition,
             commands::delete_effect_definition,
-            commands::duplicate_effect_definition,
             commands::get_icon_preview,
             commands::get_mirror_abilities,
             // Effect export/import
@@ -374,6 +409,10 @@ pub fn run() {
             commands::import_effects_toml,
             // Parsely upload
             commands::upload_to_parsely,
+            commands::set_parsely_password,
+            commands::query_parsely_percentiles,
+            commands::query_dummy_parse,
+            commands::query_parsely_ttk_ratings,
             commands::upload_encounter_to_parsely,
             // URL opening
             commands::open_url,
@@ -384,6 +423,16 @@ pub fn run() {
             commands::query_dps_over_time,
             commands::query_group_over_time,
             commands::query_effect_uptime_by_target,
+            commands::query_defensive_windows,
+            commands::query_raid_debuffs,
+            commands::query_replay,
+            commands::query_replay_timers,
+            commands::get_replay_maps,
+            commands::get_replay_map_image,
+            commands::get_boss_map_pages,
+            commands::get_replay_map_storage,
+            commands::clear_replay_maps,
+            commands::query_threat_report,
             commands::query_hps_over_time,
             commands::query_ehps_over_time,
             commands::query_dtps_over_time,
@@ -403,7 +452,6 @@ pub fn run() {
             commands::query_ability_usage,
             commands::query_damage_taken_summary,
             commands::query_encounter_timeline,
-            commands::list_encounter_files,
             // Changelog
             commands::get_changelog,
             commands::mark_changelog_viewed,

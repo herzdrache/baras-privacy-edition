@@ -3,10 +3,11 @@
 //! Provides SQL-based queries over encounter data using DataFusion.
 
 use baras_core::query::{
-    AbilityBreakdown, AbilityUsageRow, BreakdownMode, CombatLogFilters, CombatLogFindMatch,
-    CombatLogRow, CombatLogSortColumn, DamageTakenSummary, DataTab, EffectChartData, EffectWindow,
-    EffectUptimeCell, EncounterTimeline, EntityBreakdown, GroupMetric, GroupTimeSeries, HpPoint, NpcHealthRow, PlayerDeath, RaidOverviewRow,
-    RotationAnalysis, SortDirection, TimeRange, TimeSeriesPoint,
+    AbilityBreakdown, AbilityUsageRow, BreakdownMode, CombatLogFilters, CombatLogFindMatch, CombatLogRow,
+    CombatLogSortColumn, DamageTakenSummary, DataTab, EffectChartData, EffectUptimeCell, EffectWindow,
+    EncounterTimeline, EntityBreakdown, GroupMetric, GroupTimeSeries, HpPoint, NpcHealthRow, PlayerDeath,
+    RaidDebuffReport, RaidOverviewRow, ReplayData, RotationAnalysis, SortDirection, ThreatReport, TimeRange,
+    TimeSeriesPoint,
 };
 use tauri::State;
 
@@ -48,9 +49,7 @@ pub async fn query_entity_breakdown(
     encounter_idx: Option<u32>,
     time_range: Option<TimeRange>,
 ) -> Result<Vec<EntityBreakdown>, String> {
-    handle
-        .query_entity_breakdown(tab, encounter_idx, time_range)
-        .await
+    handle.query_entity_breakdown(tab, encounter_idx, time_range).await
 }
 
 /// Query raid overview - aggregated stats per player.
@@ -108,10 +107,45 @@ pub async fn query_effect_uptime_by_target(
         .await
 }
 
-/// List available encounter parquet files.
+/// What landed on a player while their own defensives were up.
 #[tauri::command]
-pub async fn list_encounter_files(handle: State<'_, ServiceHandle>) -> Result<Vec<u32>, String> {
-    handle.list_encounter_files().await
+pub async fn query_defensive_windows(
+    handle: State<'_, ServiceHandle>,
+    encounter_idx: Option<u32>,
+    player: String,
+    time_range: Option<TimeRange>,
+    duration_secs: f32,
+) -> Result<baras_types::DefensiveReport, String> {
+    handle
+        .query_defensive_windows(encounter_idx, player, time_range, duration_secs)
+        .await
+}
+
+/// Movement, casts and effects of the whole fight (Replay tab).
+#[tauri::command]
+pub async fn query_replay(handle: State<'_, ServiceHandle>, encounter_idx: Option<u32>) -> Result<ReplayData, String> {
+    handle.query_replay(encounter_idx).await
+}
+
+/// Uptime of each standard raid debuff on every enemy.
+#[tauri::command]
+pub async fn query_raid_debuffs(
+    handle: State<'_, ServiceHandle>,
+    encounter_idx: Option<u32>,
+    time_range: Option<TimeRange>,
+) -> Result<RaidDebuffReport, String> {
+    handle.query_raid_debuffs(encounter_idx, time_range).await
+}
+
+/// Enemy and player targets over the whole fight, taunts and threat drops.
+/// The fight's report is clipped to a range on the frontend, so a range change
+/// never re-runs it.
+#[tauri::command]
+pub async fn query_threat_report(
+    handle: State<'_, ServiceHandle>,
+    encounter_idx: Option<u32>,
+) -> Result<ThreatReport, String> {
+    handle.query_threat_report(encounter_idx).await
 }
 
 /// Get encounter timeline with phase segments.
@@ -401,7 +435,5 @@ pub async fn query_ability_usage(
     encounter_idx: Option<u32>,
     time_range: Option<TimeRange>,
 ) -> Result<Vec<AbilityUsageRow>, String> {
-    handle
-        .query_ability_usage(source_name, encounter_idx, time_range)
-        .await
+    handle.query_ability_usage(source_name, encounter_idx, time_range).await
 }

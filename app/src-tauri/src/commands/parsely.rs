@@ -1,6 +1,6 @@
 //! Parsely.io upload commands
 
-use std::io::{BufReader, Write};
+use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
 use flate2::Compression;
@@ -11,8 +11,75 @@ use tauri::State;
 use crate::service::ServiceHandle;
 
 const PARSELY_URL: &str = "https://parsely.io/api/upload2";
-const USER_AGENT: &str = "BARAS v0.1.0";
+pub(crate) const USER_AGENT: &str = "BARAS v0.1.0";
 const REFERER: &str = "baras-app";
+const MAX_LOG_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_RESPONSE_BYTES: usize = 256 * 1024;
+
+fn validate_upload_fields(visibility: u8, notes: Option<&str>, guild: Option<&str>) -> Result<(), String> {
+    if visibility > 2
+        || notes.is_some_and(|text| text.len() > 4096)
+        || guild.is_some_and(|name| name.len() > 256 || name.chars().any(char::is_control))
+    {
+        return Err("Invalid Parsely upload options".into());
+    }
+    Ok(())
+}
+
+fn open_upload_file(path: &Path, log_directory: &str) -> Result<(PathBuf, std::fs::File), String> {
+    if log_directory.is_empty() {
+        return Err("Configure a combat log directory first".into());
+    }
+    let root = std::fs::canonicalize(log_directory).map_err(|_| "Combat log directory unavailable")?;
+    let path = std::fs::canonicalize(path).map_err(|_| "Combat log file unavailable")?;
+    if !path.starts_with(&root) || !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("txt")) {
+        return Err("Choose a .txt combat log from the configured log directory".into());
+    }
+    let file = std::fs::File::open(&path).map_err(|_| "Could not open combat log")?;
+    let meta = file.metadata().map_err(|_| "Could not read combat log metadata")?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_LOG_BYTES {
+        return Err("Combat logs must be regular files between 1 byte and 128 MiB".into());
+    }
+    let mut head = [0_u8; 17];
+    let mut probe = BufReader::new(&file);
+    probe.read_exact(&mut head).map_err(|_| "Invalid combat log")?;
+    drop(probe);
+    let timestamp = head.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&head);
+    if extract_timestamp_secs(timestamp).is_none() || timestamp.get(13) != Some(&b']') {
+        return Err("The file does not begin with a SWTOR combat-log timestamp".into());
+    }
+    use std::io::Seek;
+    (&file).rewind().map_err(|_| "Cannot rewind combat log")?;
+    Ok((path, file))
+}
+
+async fn send_upload(form: Form) -> Result<ParselyUploadResponse, String> {
+    let client = reqwest::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "Could not initialize secure upload")?;
+    let mut response = client
+        .post(PARSELY_URL)
+        .header("User-Agent", USER_AGENT)
+        .header("Referer", REFERER)
+        .multipart(form)
+        .timeout(std::time::Duration::from_secs(300))
+        .send()
+        .await
+        .map_err(|_| "Could not send the upload to Parsely")?;
+    if !response.status().is_success() {
+        return Err(format!("Parsely returned HTTP {}", response.status().as_u16()));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "Could not read Parsely response")? {
+        if body.len() + chunk.len() > MAX_RESPONSE_BYTES {
+            return Err("Parsely response was too large".into());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    parse_parsely_response(std::str::from_utf8(&body).map_err(|_| "Invalid Parsely response")?)
+}
 
 /// Extra seconds of trailing log lines to include beyond the encounter's end_line
 /// when uploading to Parsely. Ensures late-arriving damage/death events from SWTOR's
@@ -27,6 +94,16 @@ pub struct ParselyUploadResponse {
     pub error: Option<String>,
 }
 
+/// Set the third-party password for the running process only.
+#[tauri::command]
+pub async fn set_parsely_password(password: String, handle: State<'_, ServiceHandle>) -> Result<(), String> {
+    if password.len() > 1024 || password.chars().any(char::is_control) {
+        return Err("Invalid Parsely password".into());
+    }
+    handle.shared.config.write().await.parsely.password = password;
+    Ok(())
+}
+
 /// Upload a log file to Parsely.io
 #[tauri::command]
 pub async fn upload_to_parsely(
@@ -38,17 +115,10 @@ pub async fn upload_to_parsely(
     no_guild: bool,
     handle: State<'_, ServiceHandle>,
 ) -> Result<ParselyUploadResponse, String> {
-    // Quick metadata check before reading
-    let metadata = std::fs::metadata(&path).map_err(|e| format!("Failed to read file: {}", e))?;
-    if metadata.len() == 0 {
-        return Ok(ParselyUploadResponse {
-            success: false,
-            link: None,
-            error: Some("File is empty".to_string()),
-        });
-    }
-
-    let compressed = gzip_compress_file(&path).map_err(|e| format!("Failed to compress: {}", e))?;
+    validate_upload_fields(visibility, notes.as_deref(), guild.as_deref())?;
+    let mut config = handle.config().await;
+    let (path, file) = open_upload_file(&path, &config.log_directory)?;
+    let compressed = gzip_compress_file(file).map_err(|error| format!("Could not compress the combat log: {error}"))?;
 
     // Build Handle
     let filename = path
@@ -67,13 +137,12 @@ pub async fn upload_to_parsely(
         .text("public", visibility.to_string());
 
     // Add notes if provided
-    if let Some(ref note) = notes {
-        if !note.is_empty() {
-            form = form.text("notes", note.clone());
-        }
+    if let Some(ref note) = notes
+        && !note.is_empty()
+    {
+        form = form.text("notes", note.clone());
     }
 
-    let mut config = handle.config().await;
     if !config.parsely.username.is_empty() && !config.parsely.password.is_empty() {
         form = form.text("username", config.parsely.username.clone());
         form = form.text("password", config.parsely.password.clone());
@@ -97,25 +166,7 @@ pub async fn upload_to_parsely(
         form = form.text("guild-log", "1");
     }
 
-    // Send request
-    let client = reqwest::Client::new();
-    let response = client
-        .post(PARSELY_URL)
-        .header("User-Agent", USER_AGENT)
-        .header("Referer", REFERER)
-        .multipart(form)
-        .timeout(std::time::Duration::from_secs(300))
-        .send()
-        .await
-        .map_err(|e| format!("Upload failed: {}", e))?;
-
-    let response_text = response
-        .text()
-        .await
-        .map_err(|e| format!("Failed to read response: {}", e))?;
-
-    // Parse XML response
-    parse_parsely_response(&response_text)
+    send_upload(form).await
 }
 
 /// Pick the guild to send to Parsely:
@@ -141,11 +192,12 @@ fn resolve_upload_guild(
     parsely.active_guild().map(str::to_string)
 }
 
-fn gzip_compress_file(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
-    let file = std::fs::File::open(path)?;
-    let mut reader = BufReader::new(file);
+fn gzip_compress_file(file: std::fs::File) -> std::io::Result<Vec<u8>> {
+    let mut reader = BufReader::new(file).take(MAX_LOG_BYTES + 1);
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-    std::io::copy(&mut reader, &mut encoder)?;
+    if std::io::copy(&mut reader, &mut encoder)? > MAX_LOG_BYTES {
+        return Err(std::io::Error::other("Combat log exceeded the size limit"));
+    }
     encoder.finish()
 }
 
@@ -163,9 +215,14 @@ pub async fn upload_encounter_to_parsely(
     no_guild: bool,
     handle: State<'_, ServiceHandle>,
 ) -> Result<ParselyUploadResponse, String> {
-    // Extract and compress the relevant lines
-    let compressed = extract_and_compress_lines(&path, start_line, end_line, area_entered_line)
-        .map_err(|e| format!("Failed to extract lines: {}", e))?;
+    validate_upload_fields(visibility, notes.as_deref(), guild.as_deref())?;
+    if start_line == 0 || end_line < start_line || area_entered_line == Some(0) {
+        return Err("Invalid encounter line range".into());
+    }
+    let mut config = handle.config().await;
+    let (path, file) = open_upload_file(&path, &config.log_directory)?;
+    let compressed = extract_and_compress_lines(file, start_line, end_line, area_entered_line)
+        .map_err(|e| format!("Failed to extract lines: {e}"))?;
 
     if compressed.is_empty() {
         return Ok(ParselyUploadResponse {
@@ -176,10 +233,7 @@ pub async fn upload_encounter_to_parsely(
     }
 
     // Build filename with encounter info
-    let base_filename = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("combat.txt");
+    let base_filename = path.file_name().and_then(|n| n.to_str()).unwrap_or("combat.txt");
     let filename = format!("{}_lines_{}-{}.txt", base_filename, start_line, end_line);
 
     let file_part = Part::bytes(compressed)
@@ -192,13 +246,12 @@ pub async fn upload_encounter_to_parsely(
         .text("public", visibility.to_string());
 
     // Add notes if provided
-    if let Some(ref note) = notes {
-        if !note.is_empty() {
-            form = form.text("notes", note.clone());
-        }
+    if let Some(ref note) = notes
+        && !note.is_empty()
+    {
+        form = form.text("notes", note.clone());
     }
 
-    let mut config = handle.config().await;
     if !config.parsely.username.is_empty() && !config.parsely.password.is_empty() {
         form = form.text("username", config.parsely.username.clone());
         form = form.text("password", config.parsely.password.clone());
@@ -221,24 +274,7 @@ pub async fn upload_encounter_to_parsely(
         form = form.text("guild-log", "1");
     }
 
-    // Send request
-    let client = reqwest::Client::new();
-    let response = client
-        .post(PARSELY_URL)
-        .header("User-Agent", USER_AGENT)
-        .header("Referer", REFERER)
-        .multipart(form)
-        .timeout(std::time::Duration::from_secs(300))
-        .send()
-        .await
-        .map_err(|e| format!("Upload failed: {}", e))?;
-
-    let response_text = response
-        .text()
-        .await
-        .map_err(|e| format!("Failed to read response: {}", e))?;
-
-    parse_parsely_response(&response_text)
+    send_upload(form).await
 }
 
 /// Extract specific lines from a file, optionally prepending the area entered line,
@@ -250,25 +286,24 @@ pub async fn upload_encounter_to_parsely(
 /// Note: Log files are Windows-1252 encoded, so we read raw bytes and split by newlines
 /// without attempting UTF-8 conversion.
 fn extract_and_compress_lines(
-    path: &Path,
+    file: std::fs::File,
     start_line: u64,
     end_line: u64,
     area_entered_line: Option<u64>,
 ) -> std::io::Result<Vec<u8>> {
-    use std::io::Read;
-
-    // Read entire file as raw bytes (preserves Windows-1252 encoding)
-    let mut file = std::fs::File::open(path)?;
     let mut contents = Vec::new();
-    file.read_to_end(&mut contents)?;
+    file.take(MAX_LOG_BYTES + 1).read_to_end(&mut contents)?;
+    if contents.len() as u64 > MAX_LOG_BYTES {
+        return Err(std::io::Error::other("Combat log exceeded the size limit"));
+    }
+    // Strip a possible UTF-8 BOM while preserving the combat log's raw text bytes.
+    let contents = contents.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&contents);
 
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
     let mut area_line_content: Option<&[u8]> = None;
 
     // If area_entered_line is before start_line, we need to capture it separately
-    let capture_area_line = area_entered_line
-        .map(|l| l < start_line)
-        .unwrap_or(false);
+    let capture_area_line = area_entered_line.map(|l| l < start_line).unwrap_or(false);
 
     // Split by newlines, keeping track of line numbers (1-indexed)
     let mut line_num: u64 = 0;
@@ -380,8 +415,7 @@ fn parse_parsely_response(xml: &str) -> Result<ParselyUploadResponse, String> {
     // Check for error status: <status>error</status>
     if xml.contains("<status>error</status>") {
         // Extract error message from <error>...</error>
-        let error_msg =
-            extract_xml_element(xml, "error").unwrap_or_else(|| "Unknown error".to_string());
+        let error_msg = extract_xml_element(xml, "error").unwrap_or_else(|| "Unknown error".to_string());
         return Ok(ParselyUploadResponse {
             success: false,
             link: None,
@@ -400,9 +434,18 @@ fn parse_parsely_response(xml: &str) -> Result<ParselyUploadResponse, String> {
 
     // Extract link from <file> element
     if let Some(link) = extract_xml_element(xml, "file") {
+        let mut url = reqwest::Url::parse(&link).map_err(|_| "Invalid Parsely link")?;
+        if !matches!(url.host_str(), Some("parsely.io" | "www.parsely.io"))
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || !matches!(url.scheme(), "http" | "https")
+        {
+            return Err("Invalid Parsely link".into());
+        }
+        url.set_scheme("https").map_err(|_| "Invalid Parsely link")?;
         return Ok(ParselyUploadResponse {
             success: true,
-            link: Some(link),
+            link: Some(url.into()),
             error: None,
         });
     }
@@ -410,7 +453,7 @@ fn parse_parsely_response(xml: &str) -> Result<ParselyUploadResponse, String> {
     Ok(ParselyUploadResponse {
         success: false,
         link: None,
-        error: Some(format!("Unexpected response: {}", xml)),
+        error: Some("Unexpected Parsely response".into()),
     })
 }
 
@@ -428,4 +471,65 @@ fn extract_xml_element(xml: &str, tag: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Kill time percentiles of the session's rated kills, by encounter id (as
+/// pairs: integer map keys don't survive the trip to the frontend).
+#[tauri::command]
+pub async fn query_parsely_ttk_ratings(
+    handle: State<'_, ServiceHandle>,
+) -> Result<Vec<(u64, baras_types::TtkRating)>, String> {
+    Ok(handle.parsely_ttk_ratings().await)
+}
+
+/// One player's training dummy parse: stats, GCD delays and percentiles.
+#[tauri::command]
+pub async fn query_dummy_parse(
+    encounter_idx: u32,
+    source_name: String,
+    handle: State<'_, ServiceHandle>,
+) -> Result<baras_types::DummyParse, String> {
+    handle.dummy_parse(encounter_idx, source_name).await
+}
+
+/// Parsely percentiles for a finished kill; empty when the encounter isn't
+/// rated. With `local_only`, None means the table has to be
+/// downloaded first (ask again without it).
+#[tauri::command]
+pub async fn query_parsely_percentiles(
+    encounter_idx: u32,
+    local_only: bool,
+    handle: State<'_, ServiceHandle>,
+) -> Result<Option<baras_types::EncounterRatings>, String> {
+    Ok(handle.parsely_percentiles(encounter_idx, local_only).await)
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[test]
+    fn upload_fields_and_result_links_are_validated() {
+        assert!(validate_upload_fields(0, None, None).is_ok());
+        assert!(validate_upload_fields(3, None, None).is_err());
+        assert!(validate_upload_fields(0, Some(&"a".repeat(4097)), None).is_err());
+        assert!(validate_upload_fields(0, None, Some("invalid\nname")).is_err());
+        assert!(parse_parsely_response("<file>https://example.test/log</file>").is_err());
+        assert_eq!(
+            parse_parsely_response("<file>http://parsely.io/log</file>")
+                .unwrap()
+                .link
+                .as_deref(),
+            Some("https://parsely.io/log")
+        );
+    }
+
+    #[test]
+    fn legacy_parsely_passwords_are_read_but_never_serialized() {
+        let settings: baras_types::ParselySettings =
+            serde_json::from_str(r#"{"password":"synthetic-fixture"}"#).unwrap();
+        assert_eq!(settings.password, "synthetic-fixture");
+        assert!(serde_json::to_value(&settings).unwrap().get("password").is_none());
+        assert!(!format!("{settings:?}").contains("synthetic-fixture"));
+    }
 }

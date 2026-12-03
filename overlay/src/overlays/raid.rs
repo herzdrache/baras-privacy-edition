@@ -9,7 +9,9 @@ use tiny_skia::Color;
 use super::{Overlay, OverlayConfigUpdate, OverlayData, RaidRegistryAction};
 use crate::frame::OverlayFrame;
 use crate::platform::{OverlayConfig, PlatformError};
-use crate::widgets::colors;
+use crate::stepper::{Stepper, StepperId};
+use crate::stream_privacy::ObsPlayer;
+use crate::widgets::{colors, draw_icon_veil, draw_icon_wipe};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Player Role
@@ -33,12 +35,7 @@ impl PlayerRole {
         if lower.contains("tank")
             || matches!(
                 lower.as_str(),
-                "immortal"
-                    | "darkness"
-                    | "shield specialist"
-                    | "shield tech"
-                    | "defense"
-                    | "kinetic combat"
+                "immortal" | "darkness" | "shield specialist" | "shield tech" | "defense" | "kinetic combat"
             )
         {
             PlayerRole::Tank
@@ -245,11 +242,7 @@ impl RaidFrame {
     /// Apply or refresh an effect
     pub fn apply_effect(&mut self, effect: RaidEffect, max_effects: usize) {
         // Check if effect already exists
-        if let Some(existing) = self
-            .effects
-            .iter_mut()
-            .find(|e| e.effect_id == effect.effect_id)
-        {
+        if let Some(existing) = self.effects.iter_mut().find(|e| e.effect_id == effect.effect_id) {
             // Refresh: update expiry, duration, and take higher stack count
             existing.expires_at = effect.expires_at;
             existing.duration = effect.duration;
@@ -338,7 +331,7 @@ impl InteractionMode {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// Layout configuration for the raid grid
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RaidGridLayout {
     /// Number of columns
     pub columns: u8,
@@ -355,24 +348,6 @@ impl RaidGridLayout {
         }
     }
 
-    /// Create a layout for the given player count
-    pub fn for_player_count(count: u8) -> Self {
-        match count {
-            0..=4 => Self {
-                columns: 1,
-                rows: 4,
-            },
-            5..=8 => Self {
-                columns: 2,
-                rows: 4,
-            },
-            _ => Self {
-                columns: 4,
-                rows: 4,
-            },
-        }
-    }
-
     /// Total number of slots
     pub fn capacity(&self) -> u8 {
         self.columns * self.rows
@@ -381,10 +356,7 @@ impl RaidGridLayout {
 
 impl Default for RaidGridLayout {
     fn default() -> Self {
-        Self {
-            columns: 2,
-            rows: 4,
-        }
+        Self { columns: 2, rows: 4 }
     }
 }
 
@@ -395,7 +367,7 @@ impl Default for RaidGridLayout {
 /// Effect size bounds (in pixels before scaling)
 pub const EFFECT_SIZE_MIN: f32 = 8.0;
 pub const EFFECT_SIZE_MAX: f32 = 36.0;
-pub const EFFECT_SIZE_DEFAULT: f32 = 14.0;
+pub const EFFECT_SIZE_DEFAULT: f32 = 24.0;
 
 /// Effect vertical offset bounds (relative to frame top)
 /// Negative = above frame, Positive = further into frame
@@ -468,8 +440,7 @@ impl RaidOverlayConfig {
 
     /// Get the clamped effect vertical offset
     pub fn effect_vertical_offset(&self) -> f32 {
-        self.effect_vertical_offset
-            .clamp(EFFECT_OFFSET_MIN, EFFECT_OFFSET_MAX)
+        self.effect_vertical_offset.clamp(EFFECT_OFFSET_MIN, EFFECT_OFFSET_MAX)
     }
 
     /// Get the clamped effect horizontal offset
@@ -528,14 +499,14 @@ const BLANK_SETTLE_MS: u64 = 60;
 /// Update if needed.
 const DETECTION_MESSAGE_SECS: u64 = 8;
 
-struct RaidSlotGeometry {
-    padding: f32,
-    gap: f32,
-    frame_width: f32,
-    frame_height: f32,
+pub(crate) struct RaidSlotGeometry {
+    pub(crate) padding: f32,
+    pub(crate) gap: f32,
+    pub(crate) frame_width: f32,
+    pub(crate) frame_height: f32,
 }
 
-fn raid_slot_geometry(
+pub(crate) fn raid_slot_geometry(
     width: u32,
     height: u32,
     layout: RaidGridLayout,
@@ -603,6 +574,7 @@ pub struct RaidOverlay {
     interaction_mode: InteractionMode,
     /// Current swap selection state
     swap_state: SwapState,
+    obs_players: Vec<ObsPlayer>,
     obs_names_open: bool,
     obs_names_page: usize,
     /// Appearance configuration
@@ -632,10 +604,8 @@ impl RaidOverlay {
         window_config: OverlayConfig,
         layout: RaidGridLayout,
         config: RaidOverlayConfig,
-        background_alpha: u8,
     ) -> Result<Self, PlatformError> {
         let mut frame = OverlayFrame::new(window_config, BASE_WIDTH, BASE_HEIGHT)?;
-        frame.set_background_alpha(background_alpha);
         frame.set_label("Raid Frames");
 
         // Initialize empty frames for all slots
@@ -648,11 +618,12 @@ impl RaidOverlay {
             layout,
             interaction_mode: InteractionMode::Normal,
             swap_state: SwapState::default(),
+            obs_players: Vec::new(),
             obs_names_open: false,
             obs_names_page: 0,
             config,
             overflow_count: 0,
-            needs_render: true,                            // Initial render needed
+            needs_render: true, // Initial render needed
             pulse_since: Instant::now(),
             last_render: Instant::now() - RENDER_INTERVAL, // Allow immediate first render
             pending_registry_actions: Vec::new(),
@@ -664,6 +635,7 @@ impl RaidOverlay {
 
         // Establish correct initial state for Normal mode (background_alpha = 0)
         overlay.set_interaction_mode(InteractionMode::Normal);
+        overlay.set_grid_steppers();
 
         Ok(overlay)
     }
@@ -733,10 +705,7 @@ impl RaidOverlay {
 
     fn detect_button_hit_bounds(&self) -> (f32, f32, f32, f32) {
         let (x, y, w, h) = self.detect_button_bounds();
-        let padding = self
-            .frame
-            .scaled(DETECT_BUTTON_HIT_PADDING)
-            .clamp(4.0, 8.0);
+        let padding = self.frame.scaled(DETECT_BUTTON_HIT_PADDING).clamp(4.0, 8.0);
         let left = (x - padding).max(0.0);
         let top = (y - padding).max(0.0);
         let right = (x + w + padding).min(self.frame.width() as f32);
@@ -767,8 +736,7 @@ impl RaidOverlay {
 
     fn hit_test_clear_all_button(&self, px: f32, py: f32) -> bool {
         let (x, y, w, h) = self.clear_all_button_bounds();
-        h >= w * 2.0
-            && px >= x && px < x + w && py >= y && py < y + h
+        h >= w * 2.0 && px >= x && px < x + w && py >= y && py < y + h
     }
 
     /// Find which slot (if any) contains the given point
@@ -791,10 +759,14 @@ impl RaidOverlay {
 
     /// Slot whose clear button contains the point (occupied frames only)
     fn clear_button_slot_at(&self, px: f32, py: f32) -> Option<u8> {
-        self.frames.iter().filter(|f| !f.is_empty()).map(|f| f.slot).find(|&slot| {
-            let (bx, by, size) = self.clear_button_rect(slot);
-            px >= bx && px < bx + size && py >= by && py < by + size
-        })
+        self.frames
+            .iter()
+            .filter(|f| !f.is_empty())
+            .map(|f| f.slot)
+            .find(|&slot| {
+                let (bx, by, size) = self.clear_button_rect(slot);
+                px >= bx && px < bx + size && py >= by && py < by + size
+            })
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -863,12 +835,67 @@ impl RaidOverlay {
         self.needs_render = true;
     }
 
+    /// Switch the grid; with `resize`, the window grows or shrinks so frames keep their size
+    pub fn set_layout(&mut self, layout: RaidGridLayout, resize: bool) {
+        if layout == self.layout {
+            return;
+        }
+        if resize {
+            let (w, h) = super::raid_grid::grown_size(
+                self.frame.width(),
+                self.frame.height(),
+                self.layout,
+                layout,
+                self.config.frame_spacing,
+            );
+            let monitor = self.frame.window().current_monitor();
+            let (x, y, w, h) = match &monitor {
+                Some(m) => super::raid_grid::fit_to_monitor(self.frame.x(), self.frame.y(), w, h, m),
+                None => (self.frame.x(), self.frame.y(), w, h),
+            };
+            self.frame.set_size(w, h);
+            if monitor.is_some() {
+                self.frame.set_position(x, y);
+            }
+        }
+        self.layout = layout;
+        self.swap_state.cancel();
+        let capacity = layout.capacity() as usize;
+        self.frames.truncate(capacity);
+        while self.frames.len() < capacity {
+            self.frames.push(RaidFrame::empty(self.frames.len() as u8));
+        }
+        self.set_grid_steppers();
+        self.refresh_interactive_region();
+        self.needs_render = true;
+    }
+
+    /// The frame only shows them in move mode, bottom-centre so the corners
+    /// stay free for lining up with the game's raid frame
+    fn set_grid_steppers(&mut self) {
+        self.frame.set_steppers_centered(true);
+        self.frame.set_steppers(vec![
+            Stepper {
+                id: StepperId::RaidRows,
+                label: format!("R {}", self.layout.rows),
+            },
+            Stepper {
+                id: StepperId::RaidColumns,
+                label: format!("C {}", self.layout.columns),
+            },
+        ]);
+    }
+
     // ─────────────────────────────────────────────────────────────────────────
     // Interaction Mode
     // ─────────────────────────────────────────────────────────────────────────
 
-    /// Keep clicks around the button out of the window drag handler.
+    /// Keep clicks around the button out of the window drag handler. Move mode
+    /// leaves the region to the frame, which owns it for the grid steppers
     fn refresh_interactive_region(&mut self) {
+        if self.interaction_mode == InteractionMode::Move {
+            return;
+        }
         let region = if self.interaction_mode.shows_detect_button() {
             let (x, y, w, h) = self.detect_button_hit_bounds();
             Some((
@@ -888,12 +915,8 @@ impl RaidOverlay {
         self.frame.end_frame();
         std::thread::sleep(std::time::Duration::from_millis(BLANK_SETTLE_MS));
 
-        let result = crate::capture::capture_region(
-            self.frame.x(),
-            self.frame.y(),
-            self.frame.width(),
-            self.frame.height(),
-        );
+        let result =
+            crate::capture::capture_region(self.frame.x(), self.frame.y(), self.frame.width(), self.frame.height());
 
         self.needs_render = true;
 
@@ -985,6 +1008,8 @@ impl RaidOverlay {
                 self.frame.set_drag_enabled(true);
                 self.frame.set_background_alpha(120); // Semi-transparent so overlay bounds are visible
                 self.swap_state.cancel();
+                // Drop the detect button's region; the frame sets the steppers' on its next draw
+                self.frame.set_interactive_region(None);
             }
             InteractionMode::Rearrange => {
                 // Rearrange mode: transparent container, clicks go to overlay for swapping
@@ -1026,8 +1051,8 @@ impl RaidOverlay {
                     // Only render on state change (click, data update, etc.),
                     // unless a frame is pulsing and needs the clock.
                     let pulsing = self.frames.iter().any(|f| f.ambiguous);
-                    if !self.needs_render && !(pulsing && now.duration_since(self.last_render) >= RENDER_INTERVAL)
-                    {
+                    let pulse_due = pulsing && now.duration_since(self.last_render) >= RENDER_INTERVAL;
+                    if !self.needs_render && !pulse_due {
                         return;
                     }
                 }
@@ -1046,7 +1071,6 @@ impl RaidOverlay {
             // Clear dirty flag and update last render time
             self.needs_render = false;
             self.last_render = now;
-
         }
 
         self.frame.begin_frame();
@@ -1090,27 +1114,76 @@ impl RaidOverlay {
         ((x - size * 2.6 - 9.0).max(2.0), y, size * 2.6, size)
     }
 
-    fn obs_names_rows(&self) -> Vec<(String, Option<i64>)> {
+    fn obs_names_rows(&self) -> Vec<(String, Option<(i64, String)>)> {
         use crate::stream_privacy::{self, NameMode};
         let mode = stream_privacy::mode();
         let german = stream_privacy::german();
         let mut rows = [
-            (if german { "Mitspieler anonymisieren" } else { "Anonymize other players" }, NameMode::Private),
-            (if german { "Auswahl anzeigen" } else { "Show selected names" }, NameMode::Selected),
-            (if german { "Keine anonymisieren" } else { "Show all names" }, NameMode::Public),
-        ].into_iter().map(|(label, value)| {
-            (format!("{} {label}", if mode == value { ">" } else { " " }), None)
-        }).collect::<Vec<_>>();
-        for frame in &self.frames {
-            if let Some(id) = frame.player_id {
-                let shown = frame.is_self || mode == NameMode::Public
-                    || (mode == NameMode::Selected && stream_privacy::is_revealed(id));
-                rows.push((format!("{} {}", if shown { if german { "Name sichtbar" } else { "Name shown" } } else { "Alias" }, frame.name),
-                    (!frame.is_self).then_some(id)));
-            }
+            (
+                if german {
+                    "Mitspieler anonymisieren"
+                } else {
+                    "Anonymize other players"
+                },
+                NameMode::Private,
+            ),
+            (
+                if german {
+                    "Auswahl anzeigen"
+                } else {
+                    "Show selected names"
+                },
+                NameMode::Selected,
+            ),
+            (
+                if german {
+                    "Keine anonymisieren"
+                } else {
+                    "Show all names"
+                },
+                NameMode::Public,
+            ),
+        ]
+        .into_iter()
+        .map(|(label, value)| (format!("{} {label}", if mode == value { ">" } else { " " }), None))
+        .collect::<Vec<_>>();
+        let players: Vec<_> = if self.obs_players.is_empty() {
+            self.frames
+                .iter()
+                .filter_map(|frame| Some((frame.player_id?, frame.name.as_str(), frame.is_self)))
+                .collect()
+        } else {
+            self.obs_players
+                .iter()
+                .map(|player| (player.id, player.name.as_str(), player.is_local))
+                .collect()
+        };
+        for (id, name, is_local) in players {
+            let shown = is_local
+                || mode == NameMode::Public
+                || (mode == NameMode::Selected && stream_privacy::is_revealed(id, name));
+            rows.push((
+                format!(
+                    "{} {}",
+                    if shown {
+                        if german { "Name sichtbar" } else { "Name shown" }
+                    } else {
+                        "Alias"
+                    },
+                    name
+                ),
+                (!is_local).then(|| (id, name.to_owned())),
+            ));
         }
         if rows.len() == 3 {
-            rows.push((if german { "Hinweis: Keine Spieler erkannt".into() } else { "Note: No players detected".into() }, None));
+            rows.push((
+                if german {
+                    "Hinweis: Keine Spieler erkannt".into()
+                } else {
+                    "Note: No players detected".into()
+                },
+                None,
+            ));
         }
         let (_, _, _, _, visible) = self.obs_names_layout();
         let page_size = visible.saturating_sub(4).max(1);
@@ -1119,7 +1192,10 @@ impl RaidOverlay {
             let page_count = players.len().div_ceil(page_size);
             let page = self.obs_names_page % page_count;
             rows.extend(players.into_iter().skip(page * page_size).take(page_size));
-            rows.push((format!("{} {}/{}", if german { "Weiter" } else { "Next" }, page + 1, page_count), None));
+            rows.push((
+                format!("{} {}/{}", if german { "Weiter" } else { "Next" }, page + 1, page_count),
+                None,
+            ));
         }
         rows
     }
@@ -1140,16 +1216,30 @@ impl RaidOverlay {
         let font = self.frame.scaled(10.0).clamp(7.0, 12.0);
         let background = Color::from_rgba8(20, 24, 32, 255);
         self.frame.fill_rounded_rect(x, y, width, height, 3.0, background);
-        self.frame.draw_text_glowed("OBS", x + 5.0, y + height * 0.75, font, colors::white());
+        self.frame
+            .draw_text_glowed("OBS", x + 5.0, y + height * 0.75, font, colors::white());
         if !self.obs_names_open {
             return;
         }
         let (x, top, width, row_height, visible) = self.obs_names_layout();
         let rows = self.obs_names_rows();
-        self.frame.fill_rounded_rect(x, top, width, row_height * rows.len().min(visible) as f32, 3.0, background);
+        self.frame.fill_rounded_rect(
+            x,
+            top,
+            width,
+            row_height * rows.len().min(visible) as f32,
+            3.0,
+            background,
+        );
         for (index, (label, _)) in rows.iter().take(visible).enumerate() {
             let text = self.frame.truncate_to_width(label, (width - 8.0).max(0.0), font, false);
-            self.frame.draw_text_glowed(&text, x + 4.0, top + index as f32 * row_height + row_height * 0.76, font, colors::white());
+            self.frame.draw_text_glowed(
+                &text,
+                x + 4.0,
+                top + index as f32 * row_height + row_height * 0.76,
+                font,
+                colors::white(),
+            );
         }
     }
 
@@ -1174,10 +1264,15 @@ impl RaidOverlay {
                     0 => stream_privacy::set_mode(NameMode::Private),
                     1 => stream_privacy::set_mode(NameMode::Selected),
                     2 => stream_privacy::set_mode(NameMode::Public),
-                    _ if rows[row].1.is_none() && row == rows.len() - 1 && (rows[row].0.starts_with("Weiter ") || rows[row].0.starts_with("Next ")) => self.obs_names_page += 1,
+                    _ if rows[row].1.is_none()
+                        && row == rows.len() - 1
+                        && (rows[row].0.starts_with("Weiter ") || rows[row].0.starts_with("Next ")) =>
+                    {
+                        self.obs_names_page += 1
+                    }
                     _ if stream_privacy::mode() == NameMode::Selected => {
-                        if let Some(id) = rows[row].1 {
-                            stream_privacy::toggle_player(id);
+                        if let Some((id, name)) = &rows[row].1 {
+                            stream_privacy::toggle_player(*id, name);
                         }
                     }
                     _ => {}
@@ -1194,14 +1289,8 @@ impl RaidOverlay {
     fn render_detect_button(&mut self) {
         let (x, y, w, h) = self.detect_button_bounds();
 
-        self.frame.fill_rounded_rect(
-            x,
-            y,
-            w,
-            h,
-            (w * 0.25).max(2.0),
-            Color::from_rgba8(20, 24, 32, 150),
-        );
+        self.frame
+            .fill_rounded_rect(x, y, w, h, (w * 0.25).max(2.0), Color::from_rgba8(20, 24, 32, 150));
 
         let inset = w * 0.22;
         let lens_size = (w - inset * 2.0) * 0.78;
@@ -1264,8 +1353,6 @@ impl RaidOverlay {
         self.frame.measure_text(text, font_size).0 <= max_width
     }
 
-
-
     /// Break a message into lines that fit `max_width`.
     ///
     /// Breaks at commas if possible, otherwise spaces.
@@ -1309,7 +1396,7 @@ impl RaidOverlay {
         wrapped
     }
 
-    /// Break on spaces. 
+    /// Break on spaces.
     // A too-long word will overflow.
     fn wrap_words(&mut self, text: &str, font_size: f32, max_width: f32) -> Vec<String> {
         let mut lines = Vec::new();
@@ -1366,14 +1453,8 @@ impl RaidOverlay {
         let x = self.frame.width() as f32 - width - 3.0;
         let y = button_y + button_height + 3.0;
 
-        self.frame.fill_rounded_rect(
-            x,
-            y,
-            width,
-            height,
-            4.0,
-            Color::from_rgba8(20, 24, 32, 225),
-        );
+        self.frame
+            .fill_rounded_rect(x, y, width, height, 4.0, Color::from_rgba8(20, 24, 32, 225));
         for (i, line) in lines.iter().enumerate() {
             self.frame.draw_text_styled(
                 line,
@@ -1525,22 +1606,13 @@ impl RaidOverlay {
         };
 
         // Render class icon (white silhouette with drop shadow) if enabled
-        if show_class {
-            if let Some(name) = class_icon_name {
-                // Check width: don't overflow the frame
-                if cursor_x + icon_size <= x + self.frame_width() - 2.0 {
-                    if let Some(icon) = crate::class_icons::get_white_class_icon(name) {
-                        self.frame.draw_image_with_shadow(
-                            &icon.rgba,
-                            icon.width,
-                            icon.height,
-                            cursor_x,
-                            icon_y,
-                            icon_size,
-                            icon_size,
-                        );
-                    }
-                }
+        if show_class && let Some(name) = class_icon_name {
+            // Check width: don't overflow the frame
+            if cursor_x + icon_size <= x + self.frame_width() - 2.0
+                && let Some(icon) = crate::class_icons::get_white_class_icon(name)
+            {
+                self.frame
+                    .draw_image_with_shadow(icon, cursor_x, icon_y, icon_size, icon_size);
             }
         }
 
@@ -1618,14 +1690,8 @@ impl RaidOverlay {
 
             if !has_icon {
                 // Dark background (always visible even when fill is empty)
-                self.frame.fill_rounded_rect(
-                    ex,
-                    ey,
-                    effect_size,
-                    effect_size,
-                    corner_radius,
-                    colors::effect_bar_bg(),
-                );
+                self.frame
+                    .fill_rounded_rect(ex, ey, effect_size, effect_size, corner_radius, colors::effect_bar_bg());
 
                 // Calculate fill based on remaining duration
                 let fill_percent = effect.fill_percent();
@@ -1654,35 +1720,27 @@ impl RaidOverlay {
 
                     // Bottom corners follow the square's rounding so no fill pokes
                     // past it; the top edge stays square while partially depleted
-                    let top_radius = if fill_height >= size_px {
-                        corner_radius
-                    } else {
-                        0.0
-                    };
+                    let top_radius = if fill_height >= size_px { corner_radius } else { 0.0 };
                     self.frame.fill_corner_rounded_rect(
                         ex.round(),
                         fill_y,
                         size_px,
                         fill_height,
-                        top_radius,
-                        corner_radius,
+                        [top_radius, top_radius, corner_radius, corner_radius],
                         fill_color,
                     );
                 }
             }
 
-            // Wipedown overlay (works for both icon and colored square)
-            // Shows remaining duration as darkened area from top
-            let progress = effect.fill_percent();
-            let overlay_height = effect_size * (1.0 - progress);
-            if overlay_height > 1.0 {
-                self.frame.fill_rect(
-                    ex,
-                    ey,
-                    effect_size,
-                    overlay_height,
-                    Color::from_rgba8(0, 0, 0, 140),
-                );
+            // Wipedown (icon or colored square): dims from the top as time runs out
+            if effect.duration.is_some() && effect.expires_at.is_some() {
+                let dimmed = 1.0 - effect.fill_percent();
+                if has_icon {
+                    draw_icon_wipe(&mut self.frame, ex, ey, effect_size, dimmed);
+                } else {
+                    // A colored square's own fill marks the front: no line
+                    draw_icon_veil(&mut self.frame, ex, ey, effect_size, dimmed);
+                }
             }
 
             // Thin border outline for visibility; opt-in colored borders use the
@@ -1698,44 +1756,22 @@ impl RaidOverlay {
             } else {
                 colors::effect_bar_border()
             };
-            self.frame.stroke_rounded_rect(
-                ex,
-                ey,
-                effect_size,
-                effect_size,
-                corner_radius,
-                1.0,
-                border_color,
-            );
+            self.frame
+                .stroke_rounded_rect(ex, ey, effect_size, effect_size, corner_radius, 1.0, border_color);
 
             // Stack count if applicable (centered in the effect square)
             if effect.charges > 1 || (effect.show_single_stack && effect.charges >= 1) {
                 let count = format!("{}", effect.charges);
                 let stack_font = (effect_size * 0.7).max(8.0);
 
-                // Measure text for proper centering (bold for readability)
-                let (text_w, _) =
-                    self.frame.measure_text_styled(&count, stack_font, true, false);
-
                 // Center horizontally, position in lower portion of square
+                let text_w = self.frame.measure_icon_text(&count, stack_font);
                 let text_x = ex + (effect_size - text_w) / 2.0;
                 let text_y = ey + effect_size * 0.78;
 
-                // Draw shadow (subtle drop shadow for readability)
-                self.frame.draw_text_styled(
-                    &count,
-                    text_x + 1.0,
-                    text_y + 1.0,
-                    stack_font,
-                    colors::text_shadow(),
-                    true,
-                    false,
-                );
-
-                // Draw text on top
-                self.frame.draw_text_styled(
-                    &count, text_x, text_y, stack_font, colors::white(), true, false,
-                );
+                // Thin outline, no plate: the squares are small and the frames already busy
+                self.frame
+                    .draw_icon_text_thin(&count, text_x, text_y, stack_font, colors::white());
             }
         }
 
@@ -1747,8 +1783,7 @@ impl RaidOverlay {
     ///
     /// Slow on purpose: this is a "sort these out" hint, not an alarm.
     fn ambiguous_pulse(&self) -> Color {
-        let phase =
-            (self.pulse_since.elapsed().as_secs_f32() / AMBIGUOUS_PULSE_SECS) * std::f32::consts::TAU;
+        let phase = (self.pulse_since.elapsed().as_secs_f32() / AMBIGUOUS_PULSE_SECS) * std::f32::consts::TAU;
         // 0.35..1.0, so the border never disappears entirely.
         let level = 0.675 + 0.325 * phase.sin();
         let mut color = colors::raid_name_provisional();
@@ -1773,8 +1808,7 @@ impl RaidOverlay {
             colors::raid_empty_slot()
         };
         let corner_radius = (h * 0.1).clamp(2.0, 6.0);
-        self.frame
-            .fill_rounded_rect(x, y, w, h, corner_radius, overlay_color);
+        self.frame.fill_rounded_rect(x, y, w, h, corner_radius, overlay_color);
 
         // Border. An ambiguous frame breathes so the two or three that could
         // not be told apart stand out as a set to sort by hand.
@@ -1801,12 +1835,21 @@ impl RaidOverlay {
             "Empty".to_string()
         } else {
             let name_max = (w - 8.0 - self.icon_strip_width(raid_frame)).max(0.0);
-            self.frame
-                .truncate_to_width(&crate::stream_privacy::player_label(&raid_frame.name, Some(match raid_frame.role {
-                    PlayerRole::Tank => crate::class_icons::Role::Tank,
-                    PlayerRole::Healer => crate::class_icons::Role::Healer,
-                    PlayerRole::Dps => crate::class_icons::Role::Damage,
-                }), raid_frame.is_self, raid_frame.player_id), name_max, font_size, false)
+            self.frame.truncate_to_width(
+                &crate::stream_privacy::player_label(
+                    &raid_frame.name,
+                    Some(match raid_frame.role {
+                        PlayerRole::Tank => crate::class_icons::Role::Tank,
+                        PlayerRole::Healer => crate::class_icons::Role::Healer,
+                        PlayerRole::Dps => crate::class_icons::Role::Damage,
+                    }),
+                    raid_frame.is_self,
+                    raid_frame.player_id,
+                ),
+                name_max,
+                font_size,
+                false,
+            )
         };
 
         let (text_w, _text_h) = self.frame.measure_text(&text, font_size);
@@ -1846,14 +1889,8 @@ impl RaidOverlay {
         if !raid_frame.is_empty() {
             let (btn_x, btn_y, btn_size) = self.clear_button_rect(raid_frame.slot);
 
-            self.frame.fill_rounded_rect(
-                btn_x,
-                btn_y,
-                btn_size,
-                btn_size,
-                2.0,
-                colors::raid_clear_button(),
-            );
+            self.frame
+                .fill_rounded_rect(btn_x, btn_y, btn_size, btn_size, 2.0, colors::raid_clear_button());
             // Note: draw_text y is baseline
             let btn_font = btn_size * 0.7;
             let text_x = btn_x + btn_size * 0.3;
@@ -1873,8 +1910,7 @@ impl RaidOverlay {
         let x = self.frame.width() as f32 - 24.0;
         let y = self.frame.height() as f32 - 16.0;
 
-        self.frame
-            .draw_text_glowed(&text, x, y, 10.0, colors::raid_overflow());
+        self.frame.draw_text_glowed(&text, x, y, 10.0, colors::raid_overflow());
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -1888,8 +1924,7 @@ impl RaidOverlay {
         // Clear All pill on the same edge: a near-miss must clear one slot,
         // never the whole roster.
         if let Some(slot) = self.clear_button_slot_at(px, py) {
-            self.pending_registry_actions
-                .push(RaidRegistryAction::ClearSlot(slot));
+            self.pending_registry_actions.push(RaidRegistryAction::ClearSlot(slot));
             self.needs_render = true;
             return;
         }
@@ -1897,8 +1932,7 @@ impl RaidOverlay {
         if self.hit_test_clear_all_button(px, py) {
             self.clear_all_frames();
             self.swap_state.cancel();
-            self.pending_registry_actions
-                .push(RaidRegistryAction::ClearAll);
+            self.pending_registry_actions.push(RaidRegistryAction::ClearAll);
             return;
         }
 
@@ -1908,8 +1942,7 @@ impl RaidOverlay {
                 // Apply swap locally for immediate visual feedback
                 self.swap_frames(a, b);
                 // Queue swap action so the registry stays in sync
-                self.pending_registry_actions
-                    .push(RaidRegistryAction::SwapSlots(a, b));
+                self.pending_registry_actions.push(RaidRegistryAction::SwapSlots(a, b));
             } else {
                 // Selection changed (first click or deselect same slot)
                 self.needs_render = true;
@@ -1928,22 +1961,34 @@ impl RaidOverlay {
 
 impl Overlay for RaidOverlay {
     fn update_data(&mut self, data: OverlayData) -> bool {
-        if let OverlayData::Raid(raid_data) = data {
-            // Skip render if both old and new have no players with effects
-            let old_has_effects = self.frames.iter().any(|f| !f.effects.is_empty());
-            let new_has_effects = raid_data.frames.iter().any(|f| !f.effects.is_empty());
-            let skip_render =
-                !old_has_effects && !new_has_effects && self.frames.len() == raid_data.frames.len();
-            self.set_frames(raid_data.frames);
-            !skip_render
-        } else {
-            false
+        match data {
+            OverlayData::Raid(raid_data) => {
+                let old_has_effects = self.frames.iter().any(|f| !f.effects.is_empty());
+                let new_has_effects = raid_data.frames.iter().any(|f| !f.effects.is_empty());
+                let same_players = self.frames.len() == raid_data.frames.len()
+                    && self.frames.iter().zip(&raid_data.frames).all(|(old, new)| {
+                        old.slot == new.slot
+                            && old.player_id == new.player_id
+                            && old.name == new.name
+                            && old.is_self == new.is_self
+                            && old.role == new.role
+                    });
+                self.set_frames(raid_data.frames);
+                old_has_effects || new_has_effects || !same_players
+            }
+            OverlayData::ObsPlayers(players) if self.obs_players != players => {
+                self.obs_players = players;
+                self.obs_names_open
+            }
+            _ => false,
         }
     }
 
     fn update_config(&mut self, config: OverlayConfigUpdate) {
-        if let OverlayConfigUpdate::Raid(raid_config, _alpha, european) = config {
+        if let OverlayConfigUpdate::Raid(raid_config, layout, european, resize) = config {
+            // Before the layout: a resize pads the new grid with the new spacing
             self.config = raid_config;
+            self.set_layout(layout, resize);
             // background_alpha is owned by the interaction mode (set_interaction_mode),
             // not by config — Normal/Rearrange = 0, Move = 120 (hardcoded).
             self.european_number_format = european;
@@ -1978,13 +2023,9 @@ impl Overlay for RaidOverlay {
             }
         }
         if self.detection_result_rx.is_none()
-            && self
-                .detection_message
-                .as_ref()
-                .is_some_and(|(_, shown_at)| {
-                    shown_at.elapsed()
-                        >= std::time::Duration::from_secs(DETECTION_MESSAGE_SECS)
-                })
+            && self.detection_message.as_ref().is_some_and(|(_, shown_at)| {
+                shown_at.elapsed() >= std::time::Duration::from_secs(DETECTION_MESSAGE_SECS)
+            })
         {
             self.detection_message = None;
             self.needs_render = true;
@@ -2001,8 +2042,7 @@ impl Overlay for RaidOverlay {
             if self.interaction_mode == InteractionMode::Rearrange && self.handle_obs_names_click(px, py) {
                 return true;
             }
-            if self.interaction_mode.shows_detect_button() && self.hit_test_detect_button(px, py)
-            {
+            if self.interaction_mode.shows_detect_button() && self.hit_test_detect_button(px, py) {
                 self.emit_detect_action();
             } else if self.interaction_mode == InteractionMode::Rearrange {
                 self.handle_rearrange_click(px, py);
@@ -2049,6 +2089,10 @@ impl Overlay for RaidOverlay {
     fn needs_render(&self) -> bool {
         self.needs_render
     }
+
+    fn invalidate(&mut self) {
+        self.needs_render = true;
+    }
 }
 
 /// Split a message after each comma, keeping the comma.
@@ -2075,7 +2119,6 @@ fn comma_clauses(text: &str) -> Vec<String> {
     }
     clauses
 }
-
 
 #[cfg(test)]
 mod tests {

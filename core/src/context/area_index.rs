@@ -12,7 +12,7 @@ use std::time::SystemTime;
 use encoding_rs::WINDOWS_1252;
 use serde::{Deserialize, Serialize};
 
-use crate::game_data::Difficulty;
+use crate::game_data::{Difficulty, PvpAreaKind, pvp_area_kind};
 
 /// A single area visit entry extracted from a log file
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,20 +52,21 @@ impl FileAreaEntry {
         let parts: Vec<&str> = self.difficulty_name.split_whitespace().collect();
 
         // Expected format: ["8", "Player", "Master"] or ["16", "Player", "Veteran"]
-        if parts.len() >= 3 && parts[1].eq_ignore_ascii_case("Player") {
-            if let Ok(player_count) = parts[0].parse::<u8>() {
-                let difficulty_word = parts[2..].join(" "); // Handle "Story Mode" etc.
+        if parts.len() >= 3
+            && parts[1].eq_ignore_ascii_case("Player")
+            && let Ok(player_count) = parts[0].parse::<u8>()
+        {
+            let difficulty_word = parts[2..].join(" "); // Handle "Story Mode" etc.
 
-                // Only apply shorthand for 8 and 16 player content
-                if player_count == 8 || player_count == 16 {
-                    let short = match difficulty_word.to_lowercase().as_str() {
-                        "master" => "NiM",
-                        "veteran" => "HM",
-                        "story" => "SM",
-                        _ => return format!("{} {}", self.area_name, self.difficulty_name),
-                    };
-                    return format!("{} {} {}", self.area_name, short, player_count);
-                }
+            // Only apply shorthand for 8 and 16 player content
+            if player_count == 8 || player_count == 16 {
+                let short = match difficulty_word.to_lowercase().as_str() {
+                    "master" => "NiM",
+                    "veteran" => "HM",
+                    "story" => "SM",
+                    _ => return format!("{} {}", self.area_name, self.difficulty_name),
+                };
+                return format!("{} {} {}", self.area_name, short, player_count);
             }
         }
 
@@ -73,9 +74,15 @@ impl FileAreaEntry {
         format!("{} {}", self.area_name, self.difficulty_name)
     }
 
-    /// Badge tier for the file browser, derived from the difficulty ID
-    /// (language-independent): "fp" for 4-player, "nim"/"hm"/"sm" for 8/16.
+    /// Badge tier for the file browser, derived from the area and difficulty
+    /// IDs (language-independent): "arena"/"warzone" for PvP maps, "fp" for
+    /// 4-player, "nim"/"hm"/"sm" for 8/16.
     pub fn difficulty_tier(&self) -> Option<&'static str> {
+        match pvp_area_kind(self.area_id) {
+            Some(PvpAreaKind::Arena) => return Some("arena"),
+            Some(PvpAreaKind::Warzone) => return Some("warzone"),
+            None => {}
+        }
         let diff = Difficulty::from_difficulty_id(self.difficulty_id)?;
         Some(if diff.group_size() == 4 {
             "fp"
@@ -146,13 +153,8 @@ impl LogAreaCache {
 
     /// Save cache to disk
     pub fn save_to_disk(&self, cache_path: &Path) -> IoResult<()> {
-        // Ensure parent directory exists
-        if let Some(parent) = cache_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-
-        let content = serde_json::to_string_pretty(self)?;
-        fs::write(cache_path, content)
+        let content = serde_json::to_vec(self)?;
+        crate::atomic_write::write_atomic(cache_path, &content)
     }
 
     /// Get cached areas for a file path
@@ -184,9 +186,27 @@ impl LogAreaCache {
         self.entries.remove(path);
     }
 
-    /// Remove entries for files that no longer exist
-    pub fn prune_missing(&mut self) {
-        self.entries.retain(|path, _| path.exists());
+    /// Remove entries for files that no longer exist. With `keep_archives`,
+    /// archive entries stay regardless: an archive folder that is unplugged
+    /// or mid-move must not lose classifications that can't be rebuilt.
+    pub fn prune_missing(&mut self, keep_archives: bool) {
+        self.entries
+            .retain(|path, _| path.exists() || (keep_archives && path.extension().is_some_and(|x| x == "zst")));
+    }
+
+    /// Take in one indexing pass's results, leaving every other entry as it
+    /// is now (a rekey or archive may have landed during the pass)
+    pub fn absorb(&mut self, scanned: Vec<(PathBuf, FileAreaIndex)>) {
+        self.entries.extend(scanned);
+    }
+
+    /// Follow archives that moved to another folder
+    pub fn rekey(&mut self, moved: &[(PathBuf, PathBuf)]) {
+        for (old, new) in moved {
+            if let Some(entry) = self.entries.remove(old) {
+                self.entries.insert(new.clone(), entry);
+            }
+        }
     }
 
     /// Get the number of cached entries
@@ -221,10 +241,7 @@ const AREA_ENTERED_MARKER: &str = "{836045448953664}";
 ///
 /// # Returns
 /// Deduplicated list of areas visited in the file
-pub fn extract_areas_from_file(
-    path: &Path,
-    known_area_ids: &HashSet<i64>,
-) -> IoResult<Vec<FileAreaEntry>> {
+pub fn extract_areas_from_file(path: &Path, known_area_ids: &HashSet<i64>) -> IoResult<Vec<FileAreaEntry>> {
     let bytes = fs::read(path)?;
     let mut areas = Vec::new();
     let mut seen: HashSet<(i64, i64)> = HashSet::new(); // (area_id, difficulty_id)
@@ -319,7 +336,7 @@ fn parse_area_entered_line(line: &str) -> Option<FileAreaEntry> {
 
 /// Get the default cache file path
 pub fn default_cache_path() -> Option<PathBuf> {
-    Some(crate::paths::app_config_dir().join("area_cache.json"))
+    crate::paths::config_dir().map(|p| p.join("area_cache.json"))
 }
 
 #[cfg(test)]
@@ -450,10 +467,20 @@ mod scan_tests {
     #[test]
     #[ignore]
     fn scan_timing_on_real_log() {
-        let Ok(path) = std::env::var("AREA_SCAN_FILE") else { return };
+        let Ok(path) = std::env::var("AREA_SCAN_FILE") else {
+            return;
+        };
         let known: HashSet<i64> = crate::game_data::pvp_area_ids().collect();
         let t = std::time::Instant::now();
         let areas = extract_areas_from_file(Path::new(&path), &known).unwrap();
-        println!("{:?} in {:?}", areas.iter().map(|a| a.area_name.as_str()).collect::<Vec<_>>(), t.elapsed());
+        println!(
+            "{:?} in {:?}",
+            areas.iter().map(|a| a.area_name.as_str()).collect::<Vec<_>>(),
+            t.elapsed()
+        );
     }
 }
+
+#[cfg(test)]
+#[path = "area_cache_tests.rs"]
+mod cache_tests;

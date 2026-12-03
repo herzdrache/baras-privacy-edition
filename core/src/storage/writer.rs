@@ -1,9 +1,8 @@
 //! Parquet writer for encounter events.
 
 use arrow::array::{
-    ArrayBuilder, ArrayRef, BooleanBuilder, Float32Builder, Int32Builder, Int64Builder, ListArray,
-    StringBuilder, StructArray, TimestampMillisecondBuilder, UInt32Builder, UInt64Builder,
-    UInt8Builder,
+    ArrayBuilder, ArrayRef, BooleanBuilder, Float32Builder, Int32Builder, Int64Builder, ListArray, StringBuilder,
+    StructArray, TimestampMillisecondBuilder, UInt32Builder, UInt64Builder,
 };
 use arrow::buffer::{NullBuffer, OffsetBuffer};
 use arrow::datatypes::{DataType, Field, Fields, Schema, TimeUnit};
@@ -14,10 +13,11 @@ use parquet::file::properties::WriterProperties;
 use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::combat_log::{CombatEvent, Position};
 use crate::context::resolve;
-use crate::encounter::ShieldContext;
+use crate::encounter::ShieldCredit;
 
 /// Flattened event row for parquet storage.
 /// Contains event data + denormalized encounter metadata.
@@ -82,10 +82,9 @@ pub struct EventRow {
     pub boss_name: Option<String>,
     pub difficulty: Option<String>,
 
-    // ─── Shield Attribution Context ─────────────────────────────────────────
-    /// Active shields on the target at the time of damage (only for dmg_absorbed > 0).
-    /// Sorted by FIFO order. Enables simple attribution without complex SQL joins.
-    pub active_shields: Option<Vec<ShieldContext>>,
+    // ─── Shield Attribution ─────────────────────────────────────────────────
+    /// This damage line's absorb split across the shields' casters (dmg_absorbed > 0 only)
+    pub shield_credits: Option<Vec<ShieldCredit>>,
 }
 
 impl EventRow {
@@ -150,8 +149,7 @@ impl EventRow {
             boss_name: metadata.boss_name.clone(),
             difficulty: metadata.difficulty.clone(),
 
-            // Shield context
-            active_shields: metadata.active_shields.clone(),
+            shield_credits: metadata.shield_credits.clone(),
         }
     }
 }
@@ -178,8 +176,8 @@ pub struct EventMetadata {
     pub area_name: String,
     pub boss_name: Option<String>,
     pub difficulty: Option<String>,
-    /// Shield context for damage events with absorption
-    pub active_shields: Option<Vec<ShieldContext>>,
+    /// Shield credits for damage events with absorption
+    pub shield_credits: Option<Vec<ShieldCredit>>,
 }
 
 impl EventMetadata {
@@ -203,12 +201,7 @@ impl EventMetadata {
             combat_time_secs,
             phase_id: current_phase.clone(),
             phase_name: current_phase.as_ref().and_then(|phase_id| {
-                boss_def.and_then(|def| {
-                    def.phases
-                        .iter()
-                        .find(|p| &p.id == phase_id)
-                        .map(|p| p.name.clone())
-                })
+                boss_def.and_then(|def| def.phases.iter().find(|p| &p.id == phase_id).map(|p| p.name.clone()))
             }),
             area_name: cache.current_area.area_name.clone(),
             boss_name: boss_def.map(|d| d.name.clone()),
@@ -217,28 +210,40 @@ impl EventMetadata {
             } else {
                 Some(cache.current_area.difficulty_name.clone())
             },
-            // Shield context populated later for damage events with absorption
-            active_shields: None,
+            // Populated by the parser for damage events with absorption
+            shield_credits: None,
         }
     }
+}
+
+static NEXT_BUFFER_ID: AtomicU64 = AtomicU64::new(0);
+
+fn next_buffer_id() -> u64 {
+    NEXT_BUFFER_ID.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Writer for a single encounter's events to parquet.
 pub struct EncounterWriter {
     rows: Vec<EventRow>,
+    /// Changes whenever the buffer starts over, so a reader holding rows it
+    /// converted earlier can tell they belong to a previous encounter.
+    buffer_id: u64,
 }
 
 impl EncounterWriter {
     pub fn new() -> Self {
-        Self {
-            rows: Vec::with_capacity(10_000),
-        }
+        Self::with_capacity(10_000)
     }
 
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             rows: Vec::with_capacity(capacity),
+            buffer_id: next_buffer_id(),
         }
+    }
+
+    pub fn buffer_id(&self) -> u64 {
+        self.buffer_id
     }
 
     /// Add an event row to the buffer.
@@ -263,26 +268,23 @@ impl EncounterWriter {
     /// Clear the buffer.
     pub fn clear(&mut self) {
         self.rows.clear();
+        self.buffer_id = next_buffer_id();
     }
 
-    /// Get a RecordBatch snapshot of buffered rows for querying.
-    /// Returns None if buffer is empty.
-    pub fn to_record_batch(&self) -> Option<RecordBatch> {
-        if self.rows.is_empty() {
-            return None;
-        }
-        self.build_record_batch(&Self::schema()).ok()
+    /// Convert the rows buffered from index `start` onward, for live querying.
+    /// Rows are append-only between clears, so a caller that keeps the batches
+    /// it already has only pays for what arrived since. Returns None when
+    /// there is nothing new.
+    pub fn batch_from(&self, start: usize) -> Option<RecordBatch> {
+        let rows = self.rows.get(start..).filter(|rows| !rows.is_empty())?;
+        Self::build_record_batch(rows, &Self::schema()).ok()
     }
 
     /// Get the schema for encounter event data.
     pub fn schema() -> Arc<Schema> {
         Arc::new(Schema::new(vec![
             // ─── Core Event Identity ─────────────────────────────────────────
-            Field::new(
-                "timestamp",
-                DataType::Timestamp(TimeUnit::Millisecond, None),
-                false,
-            ),
+            Field::new("timestamp", DataType::Timestamp(TimeUnit::Millisecond, None), false),
             Field::new("line_number", DataType::UInt64, false),
             // ─── Source Entity ───────────────────────────────────────────────
             Field::new("source_id", DataType::Int64, false),
@@ -337,16 +339,15 @@ impl EncounterWriter {
             Field::new("area_name", DataType::Utf8, false),
             Field::new("boss_name", DataType::Utf8, true),
             Field::new("difficulty", DataType::Utf8, true),
-            // ─── Shield Attribution Context ─────────────────────────────────
+            // ─── Shield Attribution ─────────────────────────────────────────
             Field::new(
-                "active_shields",
+                "shield_credits",
                 DataType::List(Arc::new(Field::new(
                     "item",
                     DataType::Struct(Fields::from(vec![
                         Field::new("effect_id", DataType::Int64, false),
                         Field::new("source_id", DataType::Int64, false),
-                        Field::new("position", DataType::UInt8, false),
-                        Field::new("estimated_max", DataType::Int64, false),
+                        Field::new("amount", DataType::Int64, false),
                     ])),
                     true,
                 ))),
@@ -362,12 +363,10 @@ impl EncounterWriter {
         }
 
         let schema = Self::schema();
-        let batch = self.build_record_batch(&schema)?;
+        let batch = Self::build_record_batch(&self.rows, &schema)?;
 
         let file = File::create(path)?;
-        let props = WriterProperties::builder()
-            .set_compression(Compression::LZ4)
-            .build();
+        let props = WriterProperties::builder().set_compression(Compression::LZ4).build();
 
         let mut writer = ArrowWriter::try_new(file, schema, Some(props))?;
         writer.write(&batch)?;
@@ -376,11 +375,8 @@ impl EncounterWriter {
         Ok(())
     }
 
-    fn build_record_batch(
-        &self,
-        schema: &Arc<Schema>,
-    ) -> Result<RecordBatch, Box<dyn std::error::Error>> {
-        let len = self.rows.len();
+    fn build_record_batch(rows: &[EventRow], schema: &Arc<Schema>) -> Result<RecordBatch, Box<dyn std::error::Error>> {
+        let len = rows.len();
 
         // ─── Core Event Identity ─────────────────────────────────────────────
         let mut timestamp = TimestampMillisecondBuilder::with_capacity(len);
@@ -451,12 +447,11 @@ impl EncounterWriter {
         // Builders for the struct fields inside the list
         let mut shield_effect_ids = Int64Builder::with_capacity(len);
         let mut shield_source_ids = Int64Builder::with_capacity(len);
-        let mut shield_positions = UInt8Builder::with_capacity(len);
-        let mut shield_estimated_maxes = Int64Builder::with_capacity(len);
+        let mut shield_amounts = Int64Builder::with_capacity(len);
         // Track list offsets (null for rows without shields)
         let mut shield_list_offsets: Vec<Option<(usize, usize)>> = Vec::with_capacity(len);
 
-        for row in &self.rows {
+        for row in rows {
             // Core identity
             timestamp.append_value(row.timestamp_ms);
             line_number.append_value(row.line_number);
@@ -522,8 +517,8 @@ impl EncounterWriter {
             boss_name.append_option(row.boss_name.as_deref());
             difficulty.append_option(row.difficulty.as_deref());
 
-            // Shield context - track offsets for list building
-            if let Some(shields) = &row.active_shields {
+            // Shield credits - track offsets for list building
+            if let Some(shields) = &row.shield_credits {
                 if shields.is_empty() {
                     shield_list_offsets.push(None);
                 } else {
@@ -531,8 +526,7 @@ impl EncounterWriter {
                     for s in shields {
                         shield_effect_ids.append_value(s.effect_id);
                         shield_source_ids.append_value(s.source_id);
-                        shield_positions.append_value(s.position);
-                        shield_estimated_maxes.append_value(s.estimated_max);
+                        shield_amounts.append_value(s.amount);
                     }
                     shield_list_offsets.push(Some((start, shield_effect_ids.len())));
                 }
@@ -541,22 +535,20 @@ impl EncounterWriter {
             }
         }
 
-        // Build the active_shields List<Struct> array
-        let active_shields_array = {
+        // Build the shield_credits List<Struct> array
+        let shield_credits_array = {
             // Build the struct array from all shield entries
             let struct_fields = Fields::from(vec![
                 Field::new("effect_id", DataType::Int64, false),
                 Field::new("source_id", DataType::Int64, false),
-                Field::new("position", DataType::UInt8, false),
-                Field::new("estimated_max", DataType::Int64, false),
+                Field::new("amount", DataType::Int64, false),
             ]);
             let struct_array = StructArray::try_new(
                 struct_fields.clone(),
                 vec![
                     Arc::new(shield_effect_ids.finish()) as ArrayRef,
                     Arc::new(shield_source_ids.finish()) as ArrayRef,
-                    Arc::new(shield_positions.finish()) as ArrayRef,
-                    Arc::new(shield_estimated_maxes.finish()) as ArrayRef,
+                    Arc::new(shield_amounts.finish()) as ArrayRef,
                 ],
                 None,
             )?;
@@ -645,7 +637,7 @@ impl EncounterWriter {
             Arc::new(boss_name.finish()),
             Arc::new(difficulty.finish()),
             // Shield attribution context
-            Arc::new(active_shields_array),
+            Arc::new(shield_credits_array),
         ];
 
         Ok(RecordBatch::try_new(schema.clone(), columns)?)
@@ -701,16 +693,12 @@ mod tests {
         writer.push_event(&test_event(true), &EventMetadata::default());
         writer.push_event(&test_event(false), &EventMetadata::default());
 
-        let batch = writer.to_record_batch().expect("batch should build");
+        let batch = writer.batch_from(0).expect("batch should build");
         assert_eq!(batch.schema(), EncounterWriter::schema());
         assert_eq!(batch.num_rows(), 2);
 
         let idx = batch.schema().index_of("source_x").unwrap();
-        let source_x = batch
-            .column(idx)
-            .as_any()
-            .downcast_ref::<Float32Array>()
-            .unwrap();
+        let source_x = batch.column(idx).as_any().downcast_ref::<Float32Array>().unwrap();
         assert_eq!(source_x.value(0), 137.28);
         assert!(source_x.is_null(1));
 

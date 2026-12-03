@@ -3,9 +3,10 @@
 //! Functions for converting player metrics into overlay entries.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
-use baras_core::game_data::Role as GameRole;
 use baras_core::PlayerMetrics;
+use baras_core::game_data::Role as GameRole;
 use baras_overlay::{Color, MetricEntry, Role as OverlayRole};
 
 use super::types::MetricType;
@@ -140,7 +141,7 @@ fn extract_values(m: &PlayerMetrics, overlay_type: MetricType) -> MetricValues {
 /// This allows users to customize bar colors via the config panel.
 pub fn create_entries_for_type(
     overlay_type: MetricType,
-    metrics: &[PlayerMetrics],
+    metrics: &[Arc<PlayerMetrics>],
     local_player_id: i64,
 ) -> Vec<MetricEntry> {
     let mut values: Vec<_> = metrics
@@ -157,46 +158,60 @@ pub fn create_entries_for_type(
             });
             let is_local = m.entity_id == local_player_id;
             let is_enemy = m.pvp_faction == Some(baras_core::encounter::PvpFaction::Enemy);
-            (m.entity_id, m.name.clone(), v, class_icon, discipline_icon, class_name, role, is_local, is_enemy)
+            (
+                m.name.clone(),
+                v,
+                class_icon,
+                discipline_icon,
+                class_name,
+                role,
+                is_local,
+                is_enemy,
+                m,
+            )
         })
         .collect();
 
     // Friendly group first, then enemies (PvP); rate descending within each group
-    values.sort_by(|a, b| a.8.cmp(&b.8).then(b.2.rate.cmp(&a.2.rate)));
+    values.sort_by(|a, b| a.7.cmp(&b.7).then(b.1.rate.cmp(&a.1.rate)));
 
-    let max_value = values.iter().map(|(_, _, v, _, _, _, _, _, _)| v.rate).max().unwrap_or(1);
+    let max_value = values.iter().map(|v| v.1.rate).max().unwrap_or(1);
 
     values
         .into_iter()
-        .map(|(entity_id, name, v, class_icon, discipline_icon, class_name, role, is_local, is_enemy)| {
-            let mut entry = MetricEntry::new(&name, v.rate, max_value).with_total(v.total);
-            entry.entity_id = Some(entity_id);
-            if let (Some(dv), Some(dt)) = (v.display_value, v.display_total) {
-                entry = entry.with_display(dv, dt);
-            }
-            entry.is_local = is_local;
-            entry.is_enemy = is_enemy;
-            if let (Some(sr), Some(st)) = (v.split_rate, v.split_total) {
-                entry = entry.with_split(sr, st);
-                if let Some(color) = v.split_color {
-                    entry = entry.with_split_color(color);
+        .map(
+            |(name, v, class_icon, discipline_icon, class_name, role, is_local, is_enemy, player)| {
+                let mut entry = MetricEntry::new(&name, v.rate, max_value).with_total(v.total);
+                entry.entity_id = Some(player.entity_id);
+                entry.player = Some(Arc::clone(player));
+                if let (Some(dv), Some(dt)) = (v.display_value, v.display_total) {
+                    entry = entry.with_display(dv, dt);
                 }
-            }
-            if let Some(icon) = class_icon {
-                if let Some(role) = role {
-                    entry = entry.with_class_icon(icon, role);
-                } else {
-                    entry = entry.with_icon(icon);
+                entry.role = role;
+                entry.is_local = is_local;
+                entry.is_enemy = is_enemy;
+                if let (Some(sr), Some(st)) = (v.split_rate, v.split_total) {
+                    entry = entry.with_split(sr, st);
+                    if let Some(color) = v.split_color {
+                        entry = entry.with_split_color(color);
+                    }
                 }
-            }
-            if let Some(icon) = discipline_icon {
-                entry = entry.with_discipline_icon(icon);
-            }
-            if let Some(name) = class_name {
-                entry = entry.with_class_name(name);
-            }
-            entry
-        })
+                if let Some(icon) = class_icon {
+                    if let Some(role) = role {
+                        entry = entry.with_class_icon(icon, role);
+                    } else {
+                        entry = entry.with_icon(icon);
+                    }
+                }
+                if let Some(icon) = discipline_icon {
+                    entry = entry.with_discipline_icon(icon);
+                }
+                if let Some(name) = class_name {
+                    entry = entry.with_class_name(name);
+                }
+                entry
+            },
+        )
         .collect()
 }
 
@@ -210,8 +225,8 @@ pub fn create_incoming_damage_entries(
     rows.iter()
         .map(|row| {
             let mut entry = MetricEntry::new(&row.name, row.rate, max_value).with_total(row.total);
-            entry.entity_id = Some(row.entity_id);
             if let Some(m) = metrics.iter().find(|m| m.entity_id == row.entity_id) {
+                entry.entity_id = Some(m.entity_id);
                 let role = m.discipline.map(|d| match d.role() {
                     GameRole::Tank => OverlayRole::Tank,
                     GameRole::Healer => OverlayRole::Healer,
@@ -236,11 +251,14 @@ pub fn create_incoming_damage_entries(
         .collect()
 }
 
+/// Players' stats, shared by every overlay's entries (template placeholders)
+pub fn shared_metrics(metrics: &[PlayerMetrics]) -> Vec<Arc<PlayerMetrics>> {
+    metrics.iter().cloned().map(Arc::new).collect()
+}
+
 /// Create entries for all overlay types from metrics
-pub fn create_all_entries(
-    metrics: &[PlayerMetrics],
-    local_player_id: i64,
-) -> HashMap<MetricType, Vec<MetricEntry>> {
+pub fn create_all_entries(metrics: &[PlayerMetrics], local_player_id: i64) -> HashMap<MetricType, Vec<MetricEntry>> {
+    let metrics = &shared_metrics(metrics);
     let mut result = HashMap::new();
     for overlay_type in MetricType::all() {
         // Incoming Damage is built from CombatData::incoming_damage by the router

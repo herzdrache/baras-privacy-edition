@@ -13,8 +13,10 @@ use tracing::{info, warn};
 
 use baras_core::context::{ParsingSession, resolve};
 use baras_core::history::{LogHistory, start_ms_of};
+use baras_core::state::ipc::WorkerPlayerDiscipline;
 use baras_types::history::BackfillEvent;
 
+use crate::state::MutexExt;
 use crate::state::SharedState;
 
 pub const BACKFILL_EVENT: &str = "history-backfill";
@@ -29,7 +31,19 @@ pub fn build_pull_history(session: &ParsingSession) -> Option<LogHistory> {
         .player_initialized
         .then(|| resolve(cache.player.name).to_string())
         .filter(|n| !n.is_empty());
-    LogHistory::from_summaries(path, character, cache.encounter_history.summaries(), &cache.timer_starts)
+    LogHistory::from_summaries(
+        path,
+        character,
+        cache
+            .player_disciplines
+            .get(&cache.player.id)
+            .map(WorkerPlayerDiscipline::from_player),
+        cache.encounter_history.summaries(),
+        &cache.timer_starts,
+        &cache.visits,
+        cache.continuity(),
+        &cache.areas_seen,
+    )
 }
 
 /// Write off the async runtime and announce it; failures are logged, never fatal.
@@ -49,26 +63,67 @@ pub async fn persist_pull_history(session: &Arc<RwLock<ParsingSession>>, app: &A
     }
 }
 
+/// Final write for a live session that is being replaced. Awaited, unlike
+/// the per-fight saves: a log that resumes this one after a crash or
+/// disconnect looks up where it ended (`history::AreaResume`), and a fight
+/// cut off mid-pull never produced a `CombatEnded` save of its own.
+pub async fn persist_final(session: &Arc<RwLock<ParsingSession>>) {
+    let history = {
+        let session = session.read().await;
+        let open_pull = session
+            .session_cache
+            .as_ref()
+            .and_then(|c| c.current_encounter())
+            .is_some_and(|e| e.state == baras_core::encounter::EncounterState::InCombat);
+        build_pull_history(&session).map(|mut h| {
+            if open_pull {
+                // The open pull is not recorded: leave the file stale so the next scan adds it
+                h.source_len = 0;
+            }
+            h
+        })
+    };
+    if let Some(history) = history
+        && let Ok(Err(e)) = tokio::task::spawn_blocking(move || history.save()).await
+    {
+        warn!(error = %e, "Failed to persist pull history on session end");
+    }
+}
+
 /// Put the per-fight Parsely links from `library.json` back onto the freshly
 /// parsed summaries, so the Data Explorer offers the link rather than another
 /// upload. Links key by the pull's start time, which survives a re-parse.
 pub async fn restore_parsely_links(session: &Arc<RwLock<ParsingSession>>, shared: &SharedState) {
     let mut session = session.write().await;
-    let Some(filename) = session.active_file.as_ref().and_then(|p| p.file_name()).and_then(|f| f.to_str()) else {
+    let Some(filename) = session
+        .active_file
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .and_then(|f| f.to_str())
+    else {
         return;
     };
     let links: HashMap<i64, String> = {
-        let meta = shared.library_meta.lock().unwrap_or_else(|p| p.into_inner());
-        meta.pull_parsely_links(filename).map(|(ms, l)| (ms, l.to_string())).collect()
+        let meta = shared.library_meta.locked();
+        meta.pull_parsely_links(filename)
+            .map(|(ms, l)| (ms, l.to_string()))
+            .collect()
     };
     if links.is_empty() {
         return;
     }
     if let Some(cache) = session.session_cache.as_mut() {
         let restored = cache.encounter_history.restore_parsely_links(|s| {
-            s.start_time.as_deref().and_then(start_ms_of).and_then(|ms| links.get(&ms).cloned())
+            s.start_time
+                .as_deref()
+                .and_then(start_ms_of)
+                .and_then(|ms| links.get(&ms).cloned())
         });
-        info!(restored, known = links.len(), "Restored Parsely links onto parsed encounters");
+        info!(
+            restored,
+            known = links.len(),
+            "Restored Parsely links onto parsed encounters"
+        );
     }
 }
 
@@ -79,13 +134,14 @@ pub fn worker_binary_path() -> PathBuf {
         .ok()
         .and_then(|exe| {
             let dir = exe.parent()?;
-            let candidates = [
-                dir.join(format!(
-                    "baras-parse-worker-{}-unknown-linux-gnu",
-                    std::env::consts::ARCH
-                )),
-                dir.join("baras-parse-worker"),
-            ];
+            let plain = dir.join(format!("baras-parse-worker{}", std::env::consts::EXE_SUFFIX));
+            let target = match std::env::consts::OS {
+                "windows" => "pc-windows-msvc.exe",
+                "macos" => "apple-darwin",
+                _ => "unknown-linux-gnu",
+            };
+            let qualified = dir.join(format!("baras-parse-worker-{}-{target}", std::env::consts::ARCH));
+            let candidates = [plain, qualified];
             candidates.into_iter().find(|p| p.exists())
         })
         .unwrap_or_else(|| PathBuf::from("baras-parse-worker"))
@@ -117,9 +173,13 @@ pub async fn run_backfill(shared: Arc<SharedState>, app: AppHandle, stale_only: 
     if stale_only {
         cmd.arg("--stale-only");
     }
-    if let Some(log_path) = Some(baras_core::paths::app_config_dir().join("baras.log")) {
+    if let Some(log_path) = baras_core::paths::config_dir().map(|p| p.join("baras.log")) {
         cmd.env("BARAS_LOG_PATH", log_path);
     }
+    cmd.env(
+        baras_core::library::ARCHIVE_DIR_ENV,
+        baras_core::library::archive_path(),
+    );
     cmd.stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
 
@@ -169,7 +229,15 @@ pub async fn run_backfill(shared: Arc<SharedState>, app: AppHandle, stale_only: 
             // The worker never got to report, so close the loop for the UI
             let _ = app.emit(
                 BACKFILL_EVENT,
-                &BackfillEvent::Done { pulls: 0, logs: 0, failed: 0, scanned: 0, skipped: 0, elapsed_secs: started.elapsed().as_secs_f32(), cancelled: true },
+                &BackfillEvent::Done {
+                    pulls: 0,
+                    logs: 0,
+                    failed: 0,
+                    scanned: 0,
+                    skipped: 0,
+                    elapsed_secs: started.elapsed().as_secs_f32(),
+                    cancelled: true,
+                },
             );
         }
         shared.history_backfill_running.store(false, Ordering::SeqCst);

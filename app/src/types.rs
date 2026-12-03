@@ -19,6 +19,7 @@ pub use baras_types::{
     BossHealthConfig,
     ChallengeColumns,
     ChallengeLayout,
+    ChargeDirection,
     ClassColorConfig,
     ClassIconMode,
     Color,
@@ -26,20 +27,23 @@ pub use baras_types::{
     CooldownTrackerConfig,
     DataTab,
     DotTrackerConfig,
-    MirrorAbility,
-    ChargeDirection,
+    EffectFilters,
     EffectModifier,
+    EffectScope,
     EffectSelector,
     EffectStackConfig,
     EffectsAConfig,
-    EffectFilters,
+    EnemyViewsState,
     EntityFilter,
     EntitySelector,
     IconPosition,
+    MAX_PROFILES,
     MainTab,
+    MirrorAbility,
     MitigationType,
     OverlayAppearanceConfig,
     OverlaySettings,
+    OverlayStepPatch,
     PersonalOverlayConfig,
     PersonalStat,
     PositionAxis,
@@ -60,8 +64,6 @@ pub use baras_types::{
     UiSessionState,
     UsageSortColumn,
     ViewMode,
-    MAX_PROFILES,
-    WEB_OVERLAY_URL,
 };
 
 // Type alias for context-specific trigger usage
@@ -86,12 +88,9 @@ pub struct SessionInfo {
     pub area_name: Option<String>,
     pub in_combat: bool,
     pub encounter_count: usize,
-    /// Session start time formatted as "Jan 18, 3:45 PM"
+    /// Session start, `%Y-%m-%dT%H:%M:%S` local time (see `display::date_clock`)
     pub session_start: Option<String>,
-    /// Short start time for inline display (e.g., "3:45 PM")
-    #[serde(default)]
-    pub session_start_short: Option<String>,
-    /// Session end time for historical sessions (formatted as "Jan 18, 3:45 PM")
+    /// Session end for historical sessions, same format
     pub session_end: Option<String>,
     /// Duration formatted as short form (e.g., "47m" or "1h 23m") — always computed
     pub duration_formatted: Option<String>,
@@ -104,63 +103,16 @@ pub struct SessionInfo {
     /// True if the log file started without an AreaEntered event
     #[serde(default)]
     pub missing_area: bool,
+    /// `missing_area`, and engaging an NPC can still restore the session
+    #[serde(default)]
+    pub area_resume_pending: bool,
 }
 
 /// Overlay status response from backend
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct OverlayStatus {
-    pub running: Vec<String>,
-    pub enabled: Vec<String>,
-    pub personal_running: bool,
-    pub personal_enabled: bool,
-    pub raid_running: bool,
-    pub raid_enabled: bool,
-    pub boss_health_running: bool,
-    pub boss_health_enabled: bool,
-    pub timers_running: bool,
-    pub timers_enabled: bool,
-    pub timers_b_running: bool,
-    pub timers_b_enabled: bool,
-    pub challenges_running: bool,
-    pub challenges_enabled: bool,
-    pub alerts_running: bool,
-    pub alerts_enabled: bool,
-    pub effects_a_running: bool,
-    pub effects_a_enabled: bool,
-    pub effects_b_running: bool,
-    pub effects_b_enabled: bool,
-    #[serde(default)]
-    pub effects_c_running: bool,
-    #[serde(default)]
-    pub effects_c_enabled: bool,
-    pub cooldowns_running: bool,
-    pub cooldowns_enabled: bool,
-    #[serde(default)]
-    pub cooldowns_b_running: bool,
-    #[serde(default)]
-    pub cooldowns_b_enabled: bool,
-    pub dot_tracker_running: bool,
-    pub dot_tracker_enabled: bool,
-    pub notes_running: bool,
-    pub notes_enabled: bool,
-    pub combat_time_running: bool,
-    pub combat_time_enabled: bool,
-    #[serde(default)]
-    pub operation_timer_running: bool,
-    #[serde(default)]
-    pub operation_timer_enabled: bool,
-    #[serde(default)]
-    pub ability_queue_running: bool,
-    #[serde(default)]
-    pub ability_queue_enabled: bool,
-    #[serde(default)]
-    pub enemy_frames_running: bool,
-    #[serde(default)]
-    pub enemy_frames_enabled: bool,
-    #[serde(default)]
-    pub ability_cast_running: bool,
-    #[serde(default)]
-    pub ability_cast_enabled: bool,
+    /// Config keys of every enabled overlay
+    pub enabled: std::collections::HashSet<String>,
     pub overlays_visible: bool,
     pub move_mode: bool,
     pub rearrange_mode: bool,
@@ -178,7 +130,8 @@ pub struct AreaVisitInfo {
     pub area_name: String,
     /// Difficulty string (may be empty)
     pub difficulty: String,
-    /// Badge tier from the difficulty ID ("fp"/"nim"/"hm"/"sm"), language-independent
+    /// Badge tier from the area and difficulty IDs
+    /// ("arena"/"warzone"/"fp"/"nim"/"hm"/"sm"), language-independent
     #[serde(default)]
     pub difficulty_tier: Option<String>,
 }
@@ -200,6 +153,8 @@ pub struct LogFileInfo {
     /// Saved Parsely link from a previous upload
     #[serde(default)]
     pub parsely: Option<String>,
+    #[serde(default)]
+    pub link: baras_types::history::LogLink,
 }
 
 /// Changelog response from backend
@@ -339,6 +294,7 @@ pub enum OverlayType {
     AbilityQueue,
     EnemyFrames,
     AbilityCast,
+    PvpScorecard,
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -368,6 +324,10 @@ pub struct AudioConfig {
     #[serde(default)]
     pub countdown_voice: Option<String>,
 
+    /// Alert overlay text; not editable here, carried so a save keeps it
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alert_text: Option<String>,
+
     /// Defer the "becomes next cast" cue until GCD remaining ≤ this value.
     /// Only meaningful when used as a timer's `queue_next_audio`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -385,6 +345,8 @@ pub struct BossWithPath {
     pub boss: BossEncounterDefinition,
     pub file_path: String,
     pub category: String,
+    #[serde(default)]
+    pub is_builtin: bool,
     /// Timer IDs from the bundled definition that are unmodified.
     #[serde(default)]
     pub builtin_timer_ids: Vec<String>,
@@ -430,6 +392,10 @@ pub struct BossEncounterDefinition {
     pub difficulties: Vec<String>,
     #[serde(default)]
     pub entities: Vec<EntityDefinition>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub maps: Vec<baras_types::MapDefinition>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub map_pages: Vec<String>,
     #[serde(default)]
     pub phases: Vec<PhaseDefinition>,
     #[serde(default)]
@@ -491,9 +457,7 @@ fn default_timer_display_targets() -> Vec<TimerDisplayTarget> {
 /// (legacy `display_target = "timers_a"`) or an array
 /// (`display_targets = ["timers_a", "ability_queue"]`).
 /// `None` values are filtered out so explicit `"none"` / `[]` = no overlay display.
-fn deserialize_timer_display_targets<'de, D>(
-    deserializer: D,
-) -> Result<Vec<TimerDisplayTarget>, D::Error>
+fn deserialize_timer_display_targets<'de, D>(deserializer: D) -> Result<Vec<TimerDisplayTarget>, D::Error>
 where
     D: Deserializer<'de>,
 {
@@ -543,6 +507,9 @@ pub struct BossTimerDefinition {
     pub name: String,
     #[serde(default)]
     pub display_text: Option<String>,
+    /// Free-text note, shown in the editor only
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     pub trigger: Trigger,
     #[serde(default)]
     pub duration_secs: f32,
@@ -656,6 +623,9 @@ pub struct PhaseDefinition {
     pub enabled: bool,
     #[serde(default)]
     pub display_text: Option<String>,
+    /// Free-text note, shown in the editor only
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     #[serde(alias = "trigger")]
     pub start_trigger: Trigger,
     #[serde(default)]
@@ -682,6 +652,9 @@ pub struct CounterDefinition {
     pub enabled: bool,
     #[serde(default)]
     pub display_text: Option<String>,
+    /// Free-text note, shown in the editor only
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     pub increment_on: Trigger,
     #[serde(default)]
     pub decrement_on: Option<Trigger>,
@@ -724,6 +697,10 @@ pub struct ChallengeDefinition {
     /// Difficulty tiers this challenge applies to. Empty = all difficulties.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub difficulties: Vec<String>,
+    #[serde(default)]
+    pub per_occurrence: bool,
+    #[serde(default = "crate::utils::default_true")]
+    pub personal_best: bool,
 }
 
 /// HP threshold marker for visual display on boss health bar
@@ -823,6 +800,8 @@ pub struct AreaListItem {
     pub category: String,
     pub boss_count: usize,
     pub timer_count: usize,
+    #[serde(default)]
+    pub is_user: bool,
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -910,6 +889,9 @@ pub struct EffectListItem {
     pub name: String,
     #[serde(default)]
     pub display_text: Option<String>,
+    /// Free-text note, shown in the editor only
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     /// Whether this effect has a user override (vs bundled-only)
     #[serde(default)]
     pub is_user_override: bool,
@@ -1348,4 +1330,3 @@ pub struct EffectImportPreview {
     pub effects_unchanged: usize,
     pub errors: Vec<String>,
 }
-

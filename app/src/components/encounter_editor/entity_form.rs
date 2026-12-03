@@ -3,6 +3,7 @@
 use dioxus::prelude::*;
 
 use crate::components::editor_common::{FormCard, ItemActions, Origin};
+use crate::components::editor_drawer::EditorDrawer;
 use crate::components::form_fields::{CheckField, Field, NumberField, SubSection, TextField, TogglePill};
 use crate::types::{Condition, EntityDefinition, EntityFilter, HpMarker, ShieldDefinition, ShieldHpEntry, Trigger};
 
@@ -19,6 +20,7 @@ pub(super) fn EntityEditForm(
     encounter_data: EncounterData,
     on_save: EventHandler<(EntityDefinition, String)>,
     on_delete: EventHandler<EntityDefinition>,
+    on_close: EventHandler<()>,
     #[props(default)] on_dirty: EventHandler<bool>,
 ) -> Element {
     let original_name = entity.name.clone();
@@ -54,9 +56,9 @@ pub(super) fn EntityEditForm(
 
     let d = draft();
 
-    rsx! {
+    let body = rsx! {
         div { class: "entity-edit-form",
-            FormCard { icon: "fa-tag", title: "Identity",
+            FormCard { icon: "fa-tag", title: "Basics",
                 TextField { label: "Name", value: d.name.clone(), on_input: move |v| draft.write().name = v }
                 SubSection { title: "NPC IDs",
                     NpcIdChipEditor { ids: d.ids.clone(), on_change: move |ids| draft.write().ids = ids }
@@ -152,13 +154,23 @@ pub(super) fn EntityEditForm(
                     ShieldEditor { key: "{i}", draft, i, shield, encounter_data: encounter_data.clone() }
                 }
             }
+        }
+    };
 
-            ItemActions {
-                has_changes: has_changes(),
-                origin: Origin::Custom,
-                on_save: handle_save,
-                on_delete: handle_delete,
-            }
+    rsx! {
+        EditorDrawer {
+            title: entity.name.clone(),
+            dirty: has_changes(),
+            on_close: on_close,
+            actions: rsx! {
+                ItemActions {
+                    has_changes: has_changes(),
+                    origin: Origin::Custom,
+                    on_save: handle_save,
+                    on_delete: handle_delete,
+                }
+            },
+            {body}
         }
     }
 }
@@ -166,7 +178,12 @@ pub(super) fn EntityEditForm(
 /// One HP marker: threshold + label, its difficulty/size filters, and
 /// collapsible conditions
 #[component]
-fn HpMarkerRow(mut draft: Signal<EntityDefinition>, i: usize, marker: HpMarker, encounter_data: EncounterData) -> Element {
+fn HpMarkerRow(
+    mut draft: Signal<EntityDefinition>,
+    i: usize,
+    marker: HpMarker,
+    encounter_data: EncounterData,
+) -> Element {
     let mut conditions_expanded = use_signal(|| false);
     let condition_count = marker.conditions.len();
 
@@ -239,7 +256,12 @@ fn HpMarkerRow(mut draft: Signal<EntityDefinition>, i: usize, marker: HpMarker, 
 
 /// One shield: name and icon, start/end triggers, and HP per difficulty/size
 #[component]
-fn ShieldEditor(mut draft: Signal<EntityDefinition>, i: usize, shield: ShieldDefinition, encounter_data: EncounterData) -> Element {
+fn ShieldEditor(
+    mut draft: Signal<EntityDefinition>,
+    i: usize,
+    shield: ShieldDefinition,
+    encounter_data: EncounterData,
+) -> Element {
     rsx! {
         div { class: "editor-subcard",
             Field { label: "Shield",
@@ -320,6 +342,7 @@ fn ShieldEditor(mut draft: Signal<EntityDefinition>, i: usize, shield: ShieldDef
                                 }
                             }
                             button {
+                                title: "Remove",
                                 class: "btn btn-danger btn-xs",
                                 class: "ml-auto",
                                 onclick: move |_| { draft.write().shields[i].hp.remove(j); },

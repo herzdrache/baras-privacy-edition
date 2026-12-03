@@ -7,8 +7,8 @@
 
 use chrono::NaiveDateTime;
 
-use crate::combat_log::CombatEvent;
-use crate::encounter::EncounterState;
+use crate::combat_log::{CombatEvent, EntityType};
+use crate::encounter::{EncounterState, PvpFaction};
 use crate::game_data::{ARENA_ROUND_END_ABILITY_IDS, REBIRTH_ABILITY_ID, effect_id, effect_type_id};
 use crate::state::SessionCache;
 
@@ -22,16 +22,13 @@ use super::GameSignal;
 /// Zoning out (AreaEntered with a different area ID) remains as a fallback
 /// for quits/disconnects; the encounter end is then backdated to the final
 /// ExitCombat seen, so scoreboard idle time isn't counted.
-pub fn handle_in_combat_warzone(
-    event: &CombatEvent,
-    cache: &mut SessionCache,
-) -> (Vec<GameSignal>, bool) {
+pub fn handle_in_combat_warzone(event: &CombatEvent, cache: &mut SessionCache) -> (Vec<GameSignal>, bool) {
     let mut signals = Vec::new();
     let timestamp = event.timestamp;
 
-    let match_ended = event.effect.effect_id == effect_id::HEAL
-        && event.action.action_id == REBIRTH_ABILITY_ID;
+    let match_ended = event.effect.effect_id == effect_id::HEAL && event.action.action_id == REBIRTH_ABILITY_ID;
     if match_ended {
+        cache.pvp_match_over = true;
         end_pvp_match(cache, &mut signals, timestamp, true, "Warzone match ended");
         return (signals, false);
     }
@@ -58,10 +55,7 @@ pub fn handle_in_combat_warzone(
 /// such heal ends the round; the rest of the burst lands in the next
 /// encounter's pre-combat buffer like any between-round event. The next
 /// round starts on its EnterCombat as usual.
-pub fn handle_in_combat_arena(
-    event: &CombatEvent,
-    cache: &mut SessionCache,
-) -> (Vec<GameSignal>, bool) {
+pub fn handle_in_combat_arena(event: &CombatEvent, cache: &mut SessionCache) -> (Vec<GameSignal>, bool) {
     let mut signals = Vec::new();
     let timestamp = event.timestamp;
 
@@ -70,7 +64,7 @@ pub fn handle_in_combat_arena(
     let round_success = || {
         cache
             .current_encounter()
-            .map_or(true, |e| e.arena_outcome != Some(crate::encounter::PvpOutcome::Loss))
+            .is_none_or(|e| e.arena_outcome != Some(crate::encounter::PvpOutcome::Loss))
     };
 
     // Require damage before honoring a round-end heal: arenas also fire a
@@ -80,15 +74,14 @@ pub fn handle_in_combat_arena(
     // can't have ended.
     let round_ended = event.effect.effect_id == effect_id::HEAL
         && ARENA_ROUND_END_ABILITY_IDS.contains(&event.action.action_id)
-        && cache
-            .current_encounter()
-            .is_some_and(|e| e.last_damage_time.is_some());
+        && cache.current_encounter().is_some_and(|e| e.last_damage_time.is_some());
     if round_ended {
         let success = round_success();
         if event.action.action_id == REBIRTH_ABILITY_ID
             && let Some(enc) = cache.current_encounter_mut()
         {
             enc.pvp_match_end = true;
+            cache.pvp_match_over = true;
         }
         end_pvp_match(cache, &mut signals, timestamp, success, "Arena round ended");
         return (signals, false);
@@ -130,7 +123,6 @@ fn end_pvp_match(
     reason: &str,
 ) {
     let encounter_id = cache.current_encounter().map(|e| e.id).unwrap_or(0);
-
     if let Some(enc) = cache.current_encounter_mut() {
         enc.exit_combat_time = Some(exit_time);
         enc.state = EncounterState::PostCombat { exit_time };
@@ -138,9 +130,7 @@ fn end_pvp_match(
         enc.challenge_tracker.finalize(exit_time, duration);
     }
 
-    tracing::info!(
-        "[ENCOUNTER] {reason}, ending encounter {encounter_id} at {exit_time}"
-    );
+    tracing::info!("[ENCOUNTER] {reason}, ending encounter {encounter_id} at {exit_time}");
 
     signals.push(GameSignal::CombatEnded {
         timestamp: exit_time,
@@ -168,6 +158,13 @@ fn accumulate_match_event(event: &CombatEvent, cache: &mut SessionCache) -> bool
 
     if event.effect.effect_id == effect_id::DAMAGE {
         enc.last_damage_time = Some(event.timestamp);
+        let target_id = event.target_entity.log_id;
+        if event.source_entity.log_id == local_player_id
+            && event.target_entity.entity_type == EntityType::Player
+            && enc.pvp_factions.faction_of(target_id, local_player_id) == Some(PvpFaction::Enemy)
+        {
+            enc.pvp_score.record_hit(target_id, event.timestamp);
+        }
     } else if event.effect.effect_id == effect_id::EXITCOMBAT {
         // Doesn't end the match, but becomes the backdate anchor when the
         // player zones out (warzone end, arena early-quit).

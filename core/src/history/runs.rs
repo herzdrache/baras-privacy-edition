@@ -1,83 +1,303 @@
-//! Operation runs derived from one log's pulls: consecutive pulls in the same
-//! area at the same difficulty, split after the final boss dies. Nothing is
-//! stored; runs are rebuilt from `PullRow`s on every query.
+//! Operation runs derived from recorded pulls: the pulls made in one server
+//! instance of an area, split after the final boss dies. Nothing is stored;
+//! runs are rebuilt from `PullRow`s and `InstanceVisit`s on every query.
 
-use hashbrown::{HashMap, HashSet};
+use hashbrown::HashMap;
 
 use baras_types::history::{
-    PlayerSpec, PullFilter, PullRow, keeps, RunBoss, RunDetail, RunMeta, RunPlayer, RunSummary, RunTimer, TimerStart,
+    InstanceVisit, PullFilter, PullRow, RunMeta, RunSummary, RunTimer, TimerStart, difficulty_parts, keeps,
 };
 
 use super::catalog::AreaCatalog;
-use super::record::{PullRecord, start_ms_of};
+use super::lineage::InstanceLineage;
+use super::record::start_ms_of;
 
-/// `("Master", 8)` from `"8 Player Master"`. Tier words cover the English,
-/// German and French clients; anything else reads as `("", size)`.
-pub fn difficulty_parts(difficulty: &str) -> (&'static str, u8) {
-    let size = difficulty
-        .split(|c: char| !c.is_ascii_digit())
-        .find_map(|t| t.parse().ok())
-        .unwrap_or(0);
-    let lower = difficulty.to_lowercase();
-    let tier = if ["master", "meister", "maître"].iter().any(|w| lower.contains(w)) {
-        "Master"
-    } else if ["veteran", "vétéran"].iter().any(|w| lower.contains(w)) {
-        "Veteran"
-    } else if ["story", "geschichte", "histoire"].iter().any(|w| lower.contains(w)) {
-        "Story"
-    } else {
-        ""
-    };
-    (tier, size)
-}
-
-fn iso_of(ms: i64) -> String {
+pub(super) fn iso_of(ms: i64) -> String {
     chrono::DateTime::from_timestamp_millis(ms)
         .map(|t| t.naive_utc().format("%Y-%m-%dT%H:%M:%S").to_string())
         .unwrap_or_default()
 }
 
-fn end_ms(r: &PullRow) -> i64 {
+pub(super) fn end_ms(r: &PullRow) -> i64 {
     r.start_ms + r.duration_seconds * 1000
 }
 
-/// Runs of one log, chronological. `path` is the log's on-disk path when it exists.
-pub(super) fn runs_of_log(
-    rows: &[PullRow],
-    timer_starts: &[TimerStart],
-    path: Option<&str>,
-    catalog: &AreaCatalog,
-) -> Vec<RunSummary> {
-    let mut sorted: Vec<&PullRow> = rows.iter().filter(|r| r.is_operation || r.is_flashpoint).collect();
-    sorted.sort_by_key(|r| r.start_ms);
+/// How long an instance may sit between two visits and still be the same
+/// run. Process numbers are reused after server restarts, so counters from
+/// far-apart visits prove nothing.
+const MAX_VISIT_GAP_MS: i64 = 12 * 3600 * 1000;
 
-    let mut groups: Vec<Vec<&PullRow>> = Vec::new();
-    let mut closed = true;
-    for r in sorted {
-        let same = groups.last().is_some_and(|g| {
-            let f = g[0];
-            f.area_id == r.area_id && f.operation == r.operation && f.difficulty == r.difficulty
-        });
-        if closed || !same {
-            groups.push(Vec::new());
+/// One log's contribution to run building.
+pub(super) struct RunSource<'a> {
+    pub rows: &'a [PullRow],
+    pub visits: &'a [InstanceVisit],
+    pub timer_starts: &'a [TimerStart],
+    pub path: Option<String>,
+    pub archived: bool,
+    /// The log's character, for visits that carry no pulls of their own
+    pub character: &'a str,
+}
+
+pub(super) struct BuiltRun<'a> {
+    pub summary: RunSummary,
+    /// Chronological; may span logs (disconnects, character swaps)
+    pub rows: Vec<&'a PullRow>,
+    /// Milliseconds from the first instance entry (or the previous run's
+    /// final kill in the same visit) to the final kill, else the last exit.
+    /// None for runs without visits or with a visit that never logged an exit.
+    pub window: Option<(i64, i64)>,
+    /// Every source whose visits or pulls the run covers
+    pub srcs: Vec<usize>,
+}
+
+/// One instanced visit of one log with the pulls made during it.
+struct Segment<'a> {
+    src: usize,
+    entered_ms: i64,
+    visit: &'a InstanceVisit,
+    rows: Vec<&'a PullRow>,
+    /// The log's character: a visit without pulls names no one itself
+    character: &'a str,
+}
+
+impl Segment<'_> {
+    /// A visit without pulls before `later` that was the same instance:
+    /// the same server process, or the same log when either saw no NPC
+    fn leads_into(&self, later: &Segment) -> bool {
+        later.entered_ms - self.entered_ms <= MAX_VISIT_GAP_MS
+            && if self.visit.prefix != 0 && later.visit.prefix != 0 {
+                self.visit.prefix == later.visit.prefix
+            } else {
+                self.src == later.src
+            }
+    }
+}
+
+/// A run being assembled, with what its visits say about the instance.
+#[derive(Default)]
+struct OpenRun<'a> {
+    rows: Vec<(usize, &'a PullRow)>,
+    /// Final boss killed: later pulls start a new run
+    closed: bool,
+    src: usize,
+    facts: InstanceLineage,
+    last_ms: i64,
+    window_start: Option<i64>,
+    /// Latest exit of the absorbed visits
+    left_ms: Option<i64>,
+    /// An absorbed visit has no recorded exit
+    open_exit: bool,
+    /// End of the final kill that closed the run
+    kill_end: Option<i64>,
+    srcs: Vec<usize>,
+}
+
+impl<'a> OpenRun<'a> {
+    /// Whether `seg` is another visit of this run.
+    fn continues_into(&self, seg: &Segment) -> bool {
+        if seg.visit.prefix == 0 || self.facts.prefix == 0 {
+            // No NPC seen on one side: nothing to compare, so a log's
+            // consecutive visits stay together as they always have
+            return seg.src == self.src;
         }
-        groups.last_mut().unwrap().push(r);
-        closed = r.success && catalog.area(r.area_id).is_some_and(|a| a.is_final(&r.boss));
+        if seg.entered_ms - self.last_ms > MAX_VISIT_GAP_MS {
+            return false;
+        }
+        let character = self.rows.last().map(|(_, r)| r.character.as_str());
+        let theirs = seg.rows.first().map_or(seg.character, |r| r.character.as_str());
+        self.facts.continues(seg.visit, Some(theirs) == character)
     }
 
-    let mut prev_end: Option<i64> = None;
-    groups
-        .into_iter()
-        .map(|g| {
-            let run = summarize(&g, prev_end, timer_starts, path, catalog);
-            prev_end = Some(g.iter().map(|r| end_ms(r)).max().unwrap_or(run.start_ms));
-            run
+    fn absorb(&mut self, seg: &Segment) {
+        self.facts.absorb(seg.visit);
+        self.last_ms = self.last_ms.max(seg.entered_ms);
+        self.src = seg.src;
+        self.absorb_window(seg);
+    }
+
+    /// Count a visit's time and trash toward the run without letting it
+    /// decide which instance the run is
+    fn absorb_window(&mut self, seg: &Segment) {
+        // Claimed visits come first, and a run opened at a final kill keeps that start
+        self.window_start.get_or_insert(seg.entered_ms);
+        match start_ms_of(&seg.visit.left) {
+            Some(l) => self.left_ms = self.left_ms.max(Some(l)),
+            None => self.open_exit = true,
+        }
+        self.add_src(seg.src);
+    }
+
+    fn add_src(&mut self, src: usize) {
+        if !self.srcs.contains(&src) {
+            self.srcs.push(src);
+        }
+    }
+
+    fn push(&mut self, src: usize, r: &'a PullRow, catalog: &AreaCatalog) {
+        self.rows.push((src, r));
+        self.add_src(src);
+        self.last_ms = self.last_ms.max(end_ms(r));
+        self.facts.has_kill |= r.success;
+        self.closed = is_final_kill(r, catalog);
+        if self.closed {
+            self.kill_end = Some(end_ms(r));
+        }
+    }
+
+    fn window(&self) -> Option<(i64, i64)> {
+        // Every saved visit has an exit from history version 9 on; one
+        // without is older history, which has no trash or totals either
+        if self.open_exit {
+            return None;
+        }
+        let start = self.window_start?;
+        let end = match self.kill_end {
+            Some(k) if self.closed => k,
+            _ => self.left_ms?,
+        };
+        Some((start, end.max(start)))
+    }
+}
+
+fn is_final_kill(r: &PullRow, catalog: &AreaCatalog) -> bool {
+    r.success && catalog.area(r.area_id).is_some_and(|a| a.is_final(&r.boss))
+}
+
+/// Every run across `sources`, chronological. Visits chain into one run
+/// while their NPC ids and boss kills say it is the same instance or lockout
+/// (see `OpenRun::continues_into`), across logs when it is. Logs recorded
+/// before visits existed fall back to consecutive same-area pulls.
+pub(super) fn build_runs<'a>(sources: &[RunSource<'a>], catalog: &AreaCatalog) -> Vec<BuiltRun<'a>> {
+    let mut segments: Vec<Segment<'a>> = Vec::new();
+    let mut runs: Vec<OpenRun<'a>> = Vec::new();
+
+    for (src, source) in sources.iter().enumerate() {
+        let mut sorted: Vec<&PullRow> = source
+            .rows
+            .iter()
+            .filter(|r| r.is_operation || r.is_flashpoint)
+            .collect();
+        sorted.sort_by_key(|r| r.start_ms);
+        let first = segments.len();
+        segments.extend(source.visits.iter().filter_map(|visit| {
+            Some(Segment {
+                src,
+                entered_ms: start_ms_of(&visit.entered)?,
+                visit,
+                rows: Vec::new(),
+                character: source.character,
+            })
+        }));
+
+        // Pulls outside any recorded visit: the pre-visit grouping
+        let mut closed = true;
+        let mut legacy: Option<usize> = None;
+        for r in sorted {
+            let seg = segments[first..]
+                .iter_mut()
+                .rev()
+                .find(|s| s.entered_ms <= r.start_ms && s.visit.area_id == r.area_id);
+            if let Some(seg) = seg {
+                seg.rows.push(r);
+                continue;
+            }
+            let same = legacy.is_some_and(|i| {
+                let f = runs[i].rows[0].1;
+                f.area_id == r.area_id && f.operation == r.operation && f.difficulty == r.difficulty
+            });
+            if closed || !same {
+                runs.push(OpenRun {
+                    src,
+                    ..Default::default()
+                });
+                legacy = Some(runs.len() - 1);
+            }
+            runs[legacy.unwrap()].push(src, r, catalog);
+            closed = runs[legacy.unwrap()].closed;
+        }
+    }
+
+    // A visit without pulls only matters for what its NPC ids prove
+    segments.retain(|s| s.visit.prefix != 0 || !s.rows.is_empty());
+    segments.sort_by_key(|s| s.entered_ms);
+
+    let mut latest: HashMap<(i64, i64), usize> = HashMap::new();
+    // Visits without pulls waiting for the run they lead into (trash before
+    // the first boss, a trip to the fleet, a relog)
+    let mut pending: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+    for (si, seg) in segments.iter().enumerate() {
+        let key = (seg.visit.area_id, seg.visit.difficulty_id);
+        let open = latest
+            .get(&key)
+            .copied()
+            .filter(|&i| !runs[i].closed && runs[i].continues_into(seg));
+        if open.is_none() && seg.rows.is_empty() {
+            // Nothing ties this visit to a run yet; the next one may claim it
+            pending.entry(key).or_default().push(si);
+            continue;
+        }
+        let mut cur = open.unwrap_or_else(|| {
+            runs.push(OpenRun::default());
+            runs.len() - 1
+        });
+        for p in pending.remove(&key).unwrap_or_default() {
+            if open.is_none() && segments[p].leads_into(seg) {
+                runs[cur].absorb_window(&segments[p]);
+            }
+        }
+        runs[cur].absorb(seg);
+        for r in &seg.rows {
+            if runs[cur].closed {
+                // The next lockout in the same visit starts at the final kill
+                let start = runs[cur].kill_end;
+                runs.push(OpenRun {
+                    window_start: start,
+                    ..Default::default()
+                });
+                cur = runs.len() - 1;
+                runs[cur].absorb(seg);
+            }
+            runs[cur].push(seg.src, r, catalog);
+        }
+        latest.insert(key, cur);
+    }
+
+    runs.retain(|r| !r.rows.is_empty());
+    runs.sort_by_key(|r| r.rows[0].1.start_ms);
+
+    // The clock start must fall after the previous run of the same log
+    let mut prev_end: HashMap<usize, i64> = HashMap::new();
+    runs.into_iter()
+        .map(|run| {
+            let source = &sources[run.rows[0].0];
+            let rows: Vec<&PullRow> = run.rows.iter().map(|(_, r)| *r).collect();
+            let window = run.window();
+            let mut summary = summarize(
+                &rows,
+                window,
+                prev_end.get(&run.rows[0].0).copied(),
+                source.timer_starts,
+                source.path.as_deref(),
+                catalog,
+            );
+            summary.archived = source.archived;
+            for (src, r) in &run.rows {
+                let e = prev_end.entry(*src).or_insert(i64::MIN);
+                *e = (*e).max(end_ms(r));
+            }
+            BuiltRun {
+                summary,
+                rows,
+                window,
+                srcs: run.srcs,
+            }
         })
         .collect()
 }
 
 fn summarize(
     g: &[&PullRow],
+    window: Option<(i64, i64)>,
     prev_end: Option<i64>,
     timer_starts: &[TimerStart],
     path: Option<&str>,
@@ -87,9 +307,7 @@ fn summarize(
     let (tier, size) = difficulty_parts(&first.difficulty);
     let tier_key = tier.to_lowercase();
     let def = catalog.area(first.area_id);
-    let final_kill = g
-        .iter()
-        .find(|r| r.success && def.is_some_and(|a| a.is_final(&r.boss)));
+    let final_kill = g.iter().find(|r| r.success && def.is_some_and(|a| a.is_final(&r.boss)));
     let last_end = g.iter().map(|r| end_ms(r)).max().unwrap_or(first.start_ms);
     // The in-game timed run needs every required boss down, not just the last one
     let full_clear = def.is_some_and(|a| {
@@ -139,13 +357,19 @@ fn summarize(
         ended: iso_of(last_end),
         pulls: g.len() as u32,
         // Matches `bosses_total`: optional encounters never count as a boss kill
-        kills: g.iter().filter(|r| r.success && !def.is_some_and(|a| a.is_optional(&r.boss))).count() as u32,
+        kills: g
+            .iter()
+            .filter(|r| r.success && !def.is_some_and(|a| a.is_optional(&r.boss)))
+            .count() as u32,
         bosses_total: def.map_or(0, |a| a.bosses_at(&tier_key, size).count() as u32),
-        cleared: final_kill.is_some(),
+        // A last-boss lockout ends an operation without clearing it. Flashpoint
+        // definitions list bonus bosses, so there the final kill still decides.
+        cleared: final_kill.is_some() && (first.is_flashpoint || full_clear),
         deaths: g.iter().map(|r| u32::from(r.deaths)).sum(),
         my_deaths: g.iter().map(|r| u32::from(r.my_deaths)).sum(),
         pull_secs: g.iter().map(|r| r.duration_seconds).sum(),
         span_secs: (last_end - first.start_ms) / 1000,
+        instance_secs: window.map(|(a, b)| (b - a) / 1000),
         timer,
         tags: Vec::new(),
         note: String::new(),
@@ -180,120 +404,4 @@ pub(super) fn apply_meta(run: &mut RunSummary, meta: Option<RunMeta>) {
         run.note = m.note;
         run.hidden = m.hidden;
     }
-}
-
-/// Boss order, per-player deaths and averages for one run. `records` are the
-/// log's full pull records (only those belonging to the run are read).
-pub fn run_detail(run: RunSummary, rows: Vec<PullRow>, records: &[PullRecord], catalog: &AreaCatalog) -> RunDetail {
-    let (tier, size) = difficulty_parts(&run.difficulty);
-    let tier_key = tier.to_lowercase();
-    let def = catalog.area(run.area_id);
-
-    // Definition order first, then anything pulled that the definition lacks
-    let mut names: Vec<String> = def
-        .map(|a| a.bosses_at(&tier_key, size).map(|b| b.name.clone()).collect())
-        .unwrap_or_default();
-    for r in &rows {
-        if !names.contains(&r.boss) {
-            names.push(r.boss.clone());
-        }
-    }
-    let bosses = names
-        .into_iter()
-        .map(|name| {
-            let pulls: Vec<&PullRow> = rows.iter().filter(|r| r.boss == name).collect();
-            let kill = pulls.iter().find(|r| r.success);
-            let best = pulls
-                .iter()
-                .filter(|r| !r.success)
-                .filter_map(|r| r.boss_hp_pct.map(|p| (p, *r)))
-                .min_by(|a, b| a.0.total_cmp(&b.0));
-            RunBoss {
-                pulls: pulls.len() as u32,
-                killed: kill.is_some(),
-                kill_time: kill.map(|k| iso_of(end_ms(k))),
-                kill_secs: kill.map(|k| (end_ms(k) - run.start_ms) / 1000),
-                best_hp_pct: best.map(|(p, _)| p),
-                phase: best
-                    .and_then(|(_, r)| r.phase.clone())
-                    .or_else(|| pulls.last().and_then(|r| r.phase.clone())),
-                deaths: pulls.iter().map(|r| u32::from(r.deaths)).sum(),
-                skipped: pulls.is_empty(),
-                name,
-            }
-        })
-        .collect();
-
-    #[derive(Default)]
-    struct Acc {
-        /// Disciplines in order of first appearance
-        specs: Vec<(crate::game_data::Discipline, String)>,
-        pulls: u32,
-        deaths: u32,
-        first_deaths: u32,
-        dps: i64,
-        hps: i64,
-        ehps: i64,
-    }
-    let in_run: HashSet<i64> = rows.iter().map(|r| r.start_ms).collect();
-    let mut acc: HashMap<&str, Acc> = HashMap::new();
-    for p in records.iter().filter(|p| in_run.contains(&p.start_ms)) {
-        for line in &p.roster {
-            let a = acc.entry(line.name.as_str()).or_default();
-            a.pulls += 1;
-            a.dps += line.dps;
-            a.hps += line.hps;
-            a.ehps += line.ehps;
-            if let Some(d) = line.discipline
-                && !a.specs.iter().any(|(x, _)| *x == d)
-            {
-                a.specs.push((d, line.discipline_name.clone().unwrap_or_default()));
-            }
-        }
-        for (i, d) in p.deaths.iter().enumerate() {
-            let a = acc.entry(d.name.as_str()).or_default();
-            a.deaths += 1;
-            a.first_deaths += u32::from(i == 0);
-        }
-    }
-    let mut players: Vec<RunPlayer> = acc
-        .into_iter()
-        .map(|(name, a)| {
-            let n = i64::from(a.pulls.max(1));
-            RunPlayer {
-                name: name.to_string(),
-                specs: a
-                    .specs
-                    .into_iter()
-                    .map(|(d, name)| PlayerSpec {
-                        discipline: name,
-                        discipline_icon: d.icon_name().to_string(),
-                        role_icon: d.role().icon_name().to_string(),
-                    })
-                    .collect(),
-                pulls: a.pulls,
-                deaths: a.deaths,
-                first_deaths: a.first_deaths,
-                avg_dps: a.dps / n,
-                avg_hps: a.hps / n,
-                avg_ehps: a.ehps / n,
-            }
-        })
-        .collect();
-    // Grouped by the role first played, highest DPS first within it
-    let role = |p: &RunPlayer| p.specs.first().map(|s| s.role_icon.clone());
-    players.sort_by(|a, b| (role(a), b.avg_dps).cmp(&(role(b), a.avg_dps)));
-
-    let first_deaths = rows
-        .iter()
-        .map(|r| {
-            records
-                .iter()
-                .find(|p| p.start_ms == r.start_ms)
-                .and_then(|p| p.deaths.first())
-                .map(|d| d.name.clone())
-        })
-        .collect();
-
-    RunDetail { run, bosses, players, pulls: rows, first_deaths }
 }

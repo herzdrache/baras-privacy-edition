@@ -8,13 +8,14 @@
 use serde::{Deserialize, Serialize};
 
 use baras_types::PvpFaction;
-use baras_types::history::{PullDeath, PullEnd, PullProgress};
+use baras_types::history::{PullDeath, PullEnd, PullProgress, Totals};
 
+use super::occurrence_line::OccurrenceLine;
 use crate::encounter::summary::{ChallengeSummary, EncounterSummary};
 use crate::encounter::{PhaseType, PvpOutcome};
 use crate::game_data::Discipline;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PullRecord {
     /// Stable key within the log: combat start as milliseconds since the Unix
     /// epoch, taking the log's local timestamps at face value. Survives
@@ -54,15 +55,21 @@ pub struct PullRecord {
     pub challenges: Vec<ChallengeLine>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pvp_outcome: Option<PvpOutcome>,
+    /// Logging character's scoreboard counters (PvP only)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pvp_score: Option<crate::encounter::PvpScore>,
     #[serde(default)]
     pub is_warzone: bool,
     /// Arena round that ended its best-of-3 match
     #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
     pub pvp_match_end: bool,
+    /// Max HP of the dummy (dummy parses only)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dummy_hp: Option<i64>,
 }
 
 /// One player's numbers on the pull.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RosterLine {
     pub entity_id: i64,
     pub name: String,
@@ -77,9 +84,18 @@ pub struct RosterLine {
     pub ehps: i64,
     pub dtps: i64,
     pub apm: f32,
+    /// Crit rate of damaging hits, 0-100
+    #[serde(default)]
+    pub crit_pct: f32,
+    /// Share of damage dealt by crits, 0-100
+    #[serde(default)]
+    pub crit_damage_pct: f32,
     /// Side relative to the logging character; PvP matches only
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pvp_faction: Option<PvpFaction>,
+    /// Whole-pull totals (zero in history before version 9)
+    #[serde(default)]
+    pub totals: Totals,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -92,6 +108,17 @@ pub struct ChallengeLine {
     /// `(entity_id, value)` sorted by value desc
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub by_player: Vec<(i64, i64)>,
+    /// 0 in files written before v13
+    #[serde(default)]
+    pub duration_secs: f32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub occurrences: Vec<OccurrenceLine>,
+    /// Off for call-out challenges, kept out of the personal bests
+    #[serde(
+        default = "crate::serde_defaults::default_true",
+        skip_serializing_if = "crate::serde_defaults::is_true"
+    )]
+    pub personal_best: bool,
 }
 
 /// Summary timestamps are `%Y-%m-%dT%H:%M:%S`; parsed as naive local time.
@@ -145,13 +172,18 @@ impl From<&EncounterSummary> for PullRecord {
                     ehps: m.ehps,
                     dtps: m.dtps,
                     apm: m.apm,
+                    crit_pct: m.damage_crit_pct,
+                    crit_damage_pct: m.crit_damage_pct,
                     pvp_faction: m.pvp_faction,
+                    totals: super::trash::totals_of(m),
                 })
                 .collect(),
             challenges: s.challenges.iter().map(ChallengeLine::from).collect(),
             pvp_outcome: s.pvp_outcome,
+            pvp_score: s.pvp_score.clone(),
             is_warzone: s.is_warzone,
             pvp_match_end: s.pvp_match_end,
+            dummy_hp: s.dummy_hp,
         }
     }
 }
@@ -164,6 +196,9 @@ impl From<&ChallengeSummary> for ChallengeLine {
             total_value: c.total_value,
             per_second: c.per_second,
             by_player: c.by_player.iter().map(|p| (p.entity_id, p.value)).collect(),
+            duration_secs: c.duration_secs,
+            occurrences: c.occurrences.iter().map(OccurrenceLine::from).collect(),
+            personal_best: c.personal_best,
         }
     }
 }

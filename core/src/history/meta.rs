@@ -36,7 +36,9 @@ pub fn pull_key(filename: &str, start_ms: i64) -> String {
 
 /// `~/.config/baras/library.json`
 pub fn meta_path() -> PathBuf {
-    crate::paths::app_config_dir().join("library.json")
+    crate::paths::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("library.json")
 }
 
 impl LibraryMeta {
@@ -59,16 +61,8 @@ impl LibraryMeta {
         self.logs.retain(|_, m| !m.is_empty());
         self.pulls.retain(|_, m| !m.is_empty());
         self.runs.retain(|_, m| !m.is_empty());
-        let path = meta_path();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(
-            &tmp,
-            serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?,
-        )?;
-        std::fs::rename(&tmp, &path)
+        let bytes = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
+        crate::atomic_write::write_atomic(&meta_path(), &bytes)
     }
 
     pub fn log(&self, filename: &str) -> Option<&LogMeta> {
@@ -203,10 +197,7 @@ impl LibraryMeta {
 
     /// Adopt per-fight links found in pre-versioning history files. Existing
     /// entries win. Returns true if anything was added.
-    pub fn merge_legacy_parsely<'a>(
-        &mut self,
-        links: impl IntoIterator<Item = (&'a str, i64, &'a str)>,
-    ) -> bool {
+    pub fn merge_legacy_parsely<'a>(&mut self, links: impl IntoIterator<Item = (&'a str, i64, &'a str)>) -> bool {
         let mut changed = false;
         for (filename, start_ms, link) in links {
             let meta = self.pull_mut(filename, start_ms);

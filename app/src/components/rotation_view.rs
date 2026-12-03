@@ -5,10 +5,10 @@
 
 use dioxus::prelude::*;
 
-use crate::components::ability_naming::AbilityNamingPills;
 use crate::api;
 use crate::api::{RotationAnalysis, TimeRange};
 use crate::components::ability_icon::AbilityIcon;
+use crate::components::ability_naming::AbilityNamingPills;
 use crate::components::mirror_names::{display_id, display_name};
 use baras_types::formatting;
 
@@ -33,7 +33,7 @@ pub fn RotationView(props: RotationViewProps) -> Element {
     let format_number = move |value: f64| formatting::format_compact_f64(value, eu);
     let format_pct = move |count: i64, total: i64| formatting::format_pct_ratio(count, total, eu);
 
-    let mut available_abilities = use_signal(|| Vec::<(i64, String)>::new());
+    let mut available_abilities = use_signal(Vec::<(i64, String)>::new);
     let mut selected_anchor = props.selected_anchor;
     let mut rotation = use_signal(|| None::<RotationAnalysis>);
     let mut loading = use_signal(|| false);
@@ -49,9 +49,9 @@ pub fn RotationView(props: RotationViewProps) -> Element {
     }
 
     // Track time_range so effects react to phase/time filter changes
-    let mut tracked_time_range = use_signal(|| props.time_range.clone());
+    let mut tracked_time_range = use_signal(|| props.time_range);
     if *tracked_time_range.read() != props.time_range {
-        tracked_time_range.set(props.time_range.clone());
+        tracked_time_range.set(props.time_range);
     }
 
     // Flag: user has clicked Create (reset on source/anchor change)
@@ -102,7 +102,7 @@ pub fn RotationView(props: RotationViewProps) -> Element {
         });
     });
 
-    // Query rotation when Create is clicked (rotation_active) or time_range changes
+    // Query rotation when an anchor is picked (rotation_active) or time_range changes
     use_effect(move || {
         let tr = tracked_time_range();
         let active = rotation_active();
@@ -110,7 +110,7 @@ pub fn RotationView(props: RotationViewProps) -> Element {
         if !active {
             return;
         }
-        let Some(anchor_id) = *selected_anchor.peek() else {
+        let Some(anchor_id) = selected_anchor() else {
             return;
         };
         let Some(ref source_name) = *tracked_source.peek() else {
@@ -126,8 +126,7 @@ pub fn RotationView(props: RotationViewProps) -> Element {
 
         loading.set(true);
         spawn(async move {
-            let result =
-                api::query_rotation(enc_idx, &source_name, anchor_id, tr_opt.as_ref()).await;
+            let result = api::query_rotation(enc_idx, &source_name, anchor_id, tr_opt.as_ref()).await;
             rotation.set(result);
             loading.set(false);
         });
@@ -144,32 +143,15 @@ pub fn RotationView(props: RotationViewProps) -> Element {
         div { class: "rotation-view",
             // Controls row
             div { class: "rotation-controls",
-                label { "Create Rotation Visualisation:" }
-                select {
-                    class: "rotation-anchor-select",
-                    value: selected_anchor().map(|id| id.to_string()).unwrap_or_default(),
-                    onchange: move |evt: Event<FormData>| {
-                        let val = evt.value();
-                        selected_anchor.set(val.parse::<i64>().ok());
+                label { title: "Each cast of this ability starts a new row", "Rotation cycle starts with:" }
+                AnchorPicker {
+                    abilities: abilities.clone(),
+                    selected: selected_anchor(),
+                    on_pick: move |anchor: i64| {
+                        selected_anchor.set(Some(anchor));
                         rotation.set(None);
-                        rotation_active.set(false);
-                    },
-                    option { value: "", "-- Select Ability --" }
-                    for (id, name) in &abilities {
-                        option {
-                            key: "{id}",
-                            value: "{id}",
-                            "{name}"
-                        }
-                    }
-                }
-                button {
-                    class: "btn btn-primary",
-                    disabled: selected_anchor().is_none() || source.is_none() || loading(),
-                    onclick: move |_| {
                         rotation_active.set(true);
                     },
-                    if loading() { "Loading..." } else { "Create" }
                 }
                 AbilityNamingPills {}
             }
@@ -177,6 +159,14 @@ pub fn RotationView(props: RotationViewProps) -> Element {
             if source.is_none() {
                 div { class: "rotation-placeholder",
                     "Select a player from the sidebar to view their rotation."
+                }
+            } else if selected_anchor().is_none() {
+                div { class: "rotation-placeholder",
+                    "Pick the ability that starts each rotation cycle."
+                }
+            } else if rotation().is_none() && !loading() && rotation_active() {
+                div { class: "rotation-placeholder",
+                    "Couldn't build a rotation for this ability."
                 }
             }
 
@@ -228,7 +218,7 @@ pub fn RotationView(props: RotationViewProps) -> Element {
                                                 let weave_time = weave.time_secs;
                                                 let weave_name = display_name(weave.ability_id, &weave.ability_name).into_owned();
                                                 rsx! {
-                                                div { title: "{weave_name}",
+                                                div { key: "w{k}", title: "{weave_name}",
                                                     oncontextmenu: move |e: MouseEvent| {
                                                         if props.on_range_change.is_some() {
                                                             e.prevent_default();
@@ -237,7 +227,6 @@ pub fn RotationView(props: RotationViewProps) -> Element {
                                                         }
                                                     },
                                                     AbilityIcon {
-                                                        key: "w{k}",
                                                         ability_id: display_id(weave.ability_id),
                                                         size: 28,
                                                         fallback: weave_name.clone(),
@@ -281,12 +270,13 @@ pub fn RotationView(props: RotationViewProps) -> Element {
             if let Some((x, y)) = *context_menu_pos.read() {
                 if props.on_range_change.is_some() {
                     div {
-                        style: "position: fixed; top: 0; left: 0; width: 100%; height: 100%; z-index: 999;",
+                        class: "context-menu-backdrop",
                         onclick: move |_| context_menu_pos.set(None),
                     }
                     div {
                         class: "log-context-menu",
-                        style: "position: fixed; left: {x}px; top: {y}px; z-index: 1000;",
+                        // Kept inside the window when opened near its right or bottom edge
+                        style: "position: fixed; left: min({x}px, calc(100vw - 17em)); top: min({y}px, calc(100vh - 13em)); z-index: 1000;",
                         div {
                             class: "context-menu-item",
                             onclick: move |_| {
@@ -316,4 +306,43 @@ pub fn RotationView(props: RotationViewProps) -> Element {
     }
 }
 
-
+/// The cycle-start ability: a select-looking button over a list with each
+/// ability's icon (a native select cannot show images). Picks are logged
+/// ids; icons follow the mirror naming preference like the names do
+#[component]
+fn AnchorPicker(abilities: Vec<(i64, String)>, selected: Option<i64>, on_pick: EventHandler<i64>) -> Element {
+    let mut open = use_signal(|| false);
+    let current = selected.and_then(|id| abilities.iter().find(|(a, _)| *a == id).cloned());
+    rsx! {
+        div { class: "nav-menu rotation-anchor",
+            button {
+                class: "select-trigger rotation-anchor-select",
+                onclick: move |_| open.toggle(),
+                match current {
+                    Some((id, name)) => rsx! {
+                        AbilityIcon { ability_id: display_id(id), size: 18 }
+                        span { class: "rotation-anchor-name", "{name}" }
+                    },
+                    None => rsx! { "-- Select Ability --" },
+                }
+            }
+            if open() {
+                div { class: "nav-menu-backdrop", onclick: move |_| open.set(false) }
+                div { class: "nav-menu-list rotation-anchor-list",
+                    for (id, name) in abilities {
+                        button {
+                            key: "{id}",
+                            class: if Some(id) == selected { "nav-menu-item active" } else { "nav-menu-item" },
+                            onclick: move |_| {
+                                open.set(false);
+                                on_pick.call(id);
+                            },
+                            AbilityIcon { ability_id: display_id(id), size: 20 }
+                            "{name}"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

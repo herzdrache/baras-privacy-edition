@@ -8,38 +8,49 @@ mod breakdown;
 mod column_helpers;
 mod combat_log;
 mod death_recap;
-mod search_parser;
+mod defensive_windows;
 mod effects;
+mod enemies;
 pub mod error;
+mod gcd;
 mod overview;
+mod raid_debuffs;
+mod recap_defensives;
+mod replay;
+mod replay_spans;
 mod rotation;
+mod search_parser;
+mod threat;
 mod time_series;
 mod timeline;
 mod uptime;
 mod usage;
+mod windows;
 
 pub use error::QueryError;
 
 use std::path::Path;
 use std::sync::Arc;
 
+use datafusion::arrow::compute::concat_batches;
 use datafusion::arrow::record_batch::RecordBatch;
-use datafusion::config::ConfigOptions;
+use datafusion::common::{DataFusionError, ScalarValue};
 use datafusion::datasource::MemTable;
+use datafusion::execution::context::SQLOptions;
 use datafusion::prelude::*;
 
+use crate::storage::EncounterWriter;
 use column_helpers::*;
 
 // Re-export query types from shared types crate
 pub use baras_types::{
-    AbilityBreakdown, BreakdownMode, CombatLogFilters, CombatLogFindMatch, CombatLogRow,
-    CombatLogSortColumn, DamageTakenSummary, DataTab, DeathRecap, DeathRecapDamageRow,
-    DeathRecapDamageSource, DeathRecapEvent, DeathRecapEventKind, DeathRecapHealRow,
-    DeathRecapHealSource, DeathRecapHpPoint,
-    DeathRecapKillingBlow, EffectChartData, EffectUptimeCell, EffectWindow, EncounterTimeline, EntityBreakdown,
-    GcdSlot, GroupMetric, GroupTimeSeries, GroupedEntityNames, HpPoint, NpcHealthRow, PhaseSegment, PlayerDeath,
-    AbilityUsageRow, RaidOverviewRow, RotationAnalysis, RotationCycle, RotationEvent,
-    SortDirection, TimeRange, TimeSeriesPoint,
+    AbilityBreakdown, AbilityUsageRow, BreakdownMode, CombatLogFilters, CombatLogFindMatch, CombatLogRow,
+    CombatLogSortColumn, DamageTakenSummary, DataTab, DeathRecap, DeathRecapDamageRow, DeathRecapDamageSource,
+    DeathRecapDefensive, DeathRecapEffect, DeathRecapEvent, DeathRecapEventKind, DeathRecapHealRow,
+    DeathRecapHealSource, DeathRecapHpPoint, DeathRecapKillingBlow, EffectChartData, EffectUptimeCell, EffectWindow,
+    EncounterTimeline, EntityBreakdown, GcdSlot, GroupMetric, GroupTimeSeries, GroupedEntityNames, HpPoint,
+    NpcHealthRow, PhaseSegment, PlayerDeath, RaidDebuffReport, RaidOverviewRow, ReplayData, RotationAnalysis,
+    RotationCycle, RotationEvent, SortDirection, ThreatReport, TimeRange, TimeSeriesPoint,
 };
 
 /// Escape single quotes for SQL string literals (O'Brien -> O''Brien)
@@ -68,14 +79,26 @@ enum RegisteredSource {
     None,
     /// Parquet file at the given path
     Parquet(std::path::PathBuf),
-    /// Live in-memory batch (changes frequently, always re-register)
+    /// Live in-memory batches, re-registered whenever the buffer has grown
     Live,
 }
+
+/// The part of the live event buffer already converted to Arrow.
+struct LiveSnapshot {
+    buffer_id: u64,
+    rows: usize,
+    batches: Vec<RecordBatch>,
+}
+
+/// Each live registration appends one small batch; past this many they are
+/// merged into one so scans do not degrade over a long fight.
+const MAX_LIVE_BATCHES: usize = 64;
 
 /// Internal state protected by the lock
 struct QueryContextState {
     ctx: SessionContext,
     current_source: RegisteredSource,
+    live: Option<LiveSnapshot>,
 }
 
 /// Shared query context that manages DataFusion SessionContext lifecycle.
@@ -84,7 +107,7 @@ struct QueryContextState {
 /// - Creates a FRESH SessionContext when switching to a different parquet file
 ///   (this clears all internal DataFusion caches and state)
 /// - Reuses context for repeated queries on the same file
-/// - Always re-registers for live data (it changes frequently)
+/// - Converts only the rows added since the last query for live data
 pub struct QueryContext {
     /// Lock protecting the session context and current source tracking
     state: tokio::sync::RwLock<QueryContextState>,
@@ -98,10 +121,10 @@ impl Default for QueryContext {
 
 /// Create a fresh SessionContext with our optimized config
 fn create_session_context() -> SessionContext {
-    let mut config = ConfigOptions::new();
-    config.execution.target_partitions = 2; // Default is num_cpus, way too high for small files
-    config.execution.batch_size = 4096; // Default is 8192
-    SessionContext::new_with_config(config.into())
+    let config = SessionConfig::new()
+        .with_target_partitions(1) // Encounters are a few thousand rows; splitting them only adds overhead
+        .with_batch_size(4096); // Default is 8192
+    SessionContext::new_with_config(config)
 }
 
 impl QueryContext {
@@ -110,21 +133,25 @@ impl QueryContext {
             state: tokio::sync::RwLock::new(QueryContextState {
                 ctx: create_session_context(),
                 current_source: RegisteredSource::None,
+                live: None,
             }),
         }
     }
 
-    /// Register a parquet file for querying.
+    /// Register a parquet file and hold it for querying.
     /// - If same file is already registered: no-op (fast path)
     /// - If different file: creates a FRESH SessionContext to clear all caches
-    pub async fn register_parquet(&self, path: &Path) -> Result<(), String> {
+    ///
+    /// The returned guard keeps this file registered until it is dropped, so a
+    /// concurrent query for another source can't swap the table mid-query.
+    pub async fn register_parquet(&self, path: &Path) -> Result<QueryContextGuard<'_>, String> {
         // Fast path: check if already registered (read lock only)
         {
             let state = self.state.read().await;
             if let RegisteredSource::Parquet(ref registered_path) = state.current_source
                 && registered_path == path
             {
-                return Ok(());
+                return Ok(QueryContextGuard { guard: state });
             }
         }
 
@@ -135,38 +162,75 @@ impl QueryContext {
         if let RegisteredSource::Parquet(ref registered_path) = state.current_source
             && registered_path == path
         {
-            return Ok(());
+            return Ok(QueryContextGuard {
+                guard: state.downgrade(),
+            });
         }
 
         // Create a FRESH SessionContext to clear all internal DataFusion state
         // This prevents memory accumulation from cached query plans, statistics, etc.
         state.ctx = create_session_context();
+        state.live = None;
 
         state
             .ctx
-            .register_parquet(
-                "events",
-                path.to_string_lossy().as_ref(),
-                ParquetReadOptions::default(),
-            )
+            .register_parquet("events", path.to_string_lossy().as_ref(), ParquetReadOptions::default())
             .await
             .map_err(|e| e.to_string())?;
 
         state.current_source = RegisteredSource::Parquet(path.to_path_buf());
-        Ok(())
+        Ok(QueryContextGuard {
+            guard: state.downgrade(),
+        })
     }
 
-    /// Register a RecordBatch for querying (live data).
-    /// Always re-registers since live data changes frequently.
-    pub async fn register_batch(&self, batch: RecordBatch) -> Result<(), String> {
+    /// Point the context at the live event buffer.
+    ///
+    /// A poll fires several queries against a buffer that only ever grows, so
+    /// this converts just the rows added since the previous call and does
+    /// nothing at all when there are none.
+    /// Like [`Self::register_parquet`], the guard holds the live table until dropped.
+    pub async fn register_live(&self, writer: &EncounterWriter) -> Result<QueryContextGuard<'_>, String> {
         let mut state = self.state.write().await;
+        Self::refresh_live(&mut state, writer)?;
+        Ok(QueryContextGuard {
+            guard: state.downgrade(),
+        })
+    }
 
-        // For live data, just deregister and re-register (don't create fresh context
-        // since this happens frequently during combat)
+    fn refresh_live(state: &mut QueryContextState, writer: &EncounterWriter) -> Result<(), String> {
+        // A cleared buffer is a new encounter: nothing converted so far applies.
+        if state
+            .live
+            .as_ref()
+            .is_some_and(|live| live.buffer_id != writer.buffer_id() || live.rows > writer.len())
+        {
+            state.live = None;
+        }
+        let live = state.live.get_or_insert_with(|| LiveSnapshot {
+            buffer_id: writer.buffer_id(),
+            rows: 0,
+            batches: Vec::new(),
+        });
+
+        match writer.batch_from(live.rows) {
+            Some(batch) => {
+                live.rows = writer.len();
+                live.batches.push(batch);
+            }
+            None if live.batches.is_empty() => return Err("Live buffer is empty".into()),
+            None if state.current_source == RegisteredSource::Live => return Ok(()),
+            None => {}
+        }
+
+        let schema = live.batches[0].schema();
+        if live.batches.len() > MAX_LIVE_BATCHES {
+            let merged = concat_batches(&schema, &live.batches).map_err(|e| e.to_string())?;
+            live.batches = vec![merged];
+        }
+
         let _ = state.ctx.deregister_table("events");
-
-        let schema = batch.schema();
-        let mem_table = MemTable::try_new(schema, vec![vec![batch]]).map_err(|e| e.to_string())?;
+        let mem_table = MemTable::try_new(schema, vec![live.batches.clone()]).map_err(|e| e.to_string())?;
         state
             .ctx
             .register_table("events", Arc::new(mem_table))
@@ -182,18 +246,11 @@ impl QueryContext {
         let mut state = self.state.write().await;
         state.ctx = create_session_context();
         state.current_source = RegisteredSource::None;
-    }
-
-    /// Create an EncounterQuery that uses the current context.
-    /// Acquires a read lock for the duration of the query.
-    pub async fn query(&self) -> QueryContextGuard<'_> {
-        QueryContextGuard {
-            guard: self.state.read().await,
-        }
+        state.live = None;
     }
 }
 
-/// RAII guard that holds a read lock on the QueryContext
+/// Read lock on the QueryContext, obtained by registering the source to query
 pub struct QueryContextGuard<'a> {
     guard: tokio::sync::RwLockReadGuard<'a, QueryContextState>,
 }
@@ -201,9 +258,7 @@ pub struct QueryContextGuard<'a> {
 impl QueryContextGuard<'_> {
     /// Get an EncounterQuery for executing SQL
     pub fn query(&self) -> EncounterQuery<'_> {
-        EncounterQuery {
-            ctx: &self.guard.ctx,
-        }
+        EncounterQuery { ctx: &self.guard.ctx }
     }
 }
 
@@ -225,24 +280,57 @@ impl EncounterQuery<'_> {
         }
     }
 
-    /// Execute SQL query, returning empty results if table doesn't exist.
-    /// This prevents panics when queries are made before parquet data is loaded.
+    async fn select(&self, query: &str) -> Result<DataFrame, DataFusionError> {
+        let options = SQLOptions::new()
+            .with_allow_ddl(false)
+            .with_allow_dml(false)
+            .with_allow_statements(false);
+        self.ctx.sql_with_options(query, options).await
+    }
+
+    /// Return empty results when an encounter or a column is not loaded yet.
     async fn sql(&self, query: &str) -> Result<Vec<RecordBatch>, String> {
-        match self.ctx.sql(query).await {
-            Ok(df) => df.collect().await.map_err(|e| e.to_string()),
+        self.sql_params(query, Vec::new()).await
+    }
+
+    async fn sql_params(&self, query: &str, params: Vec<ScalarValue>) -> Result<Vec<RecordBatch>, String> {
+        match self.select(query).await {
+            Ok(df) => {
+                let df = if params.is_empty() {
+                    df
+                } else {
+                    df.with_param_values(params).map_err(|error| error.to_string())?
+                };
+                df.collect().await.map_err(|error| error.to_string())
+            }
             Err(e) => {
                 let msg = e.to_string();
                 // Return empty results for missing table (common during startup or empty encounters)
                 // or missing fields (schema evolution - older parquet files may lack new columns)
-                if msg.contains("not found")
-                    || msg.contains("does not exist")
-                    || msg.contains("No field named")
-                {
+                if msg.contains("not found") || msg.contains("does not exist") || msg.contains("No field named") {
                     Ok(vec![])
                 } else {
                     Err(msg)
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn analysis_binds_text_and_rejects_sql_mutations() {
+        let context = SessionContext::new();
+        let query = EncounterQuery { ctx: &context };
+        let name = "O'Example";
+        let rows = query
+            .sql_params("SELECT CAST($1 AS VARCHAR)", vec![ScalarValue::Utf8(Some(name.into()))])
+            .await
+            .unwrap();
+        assert_eq!(col_strings(&rows[0], 0).unwrap(), [name]);
+        assert!(query.select("CREATE TABLE test_data (id BIGINT)").await.is_err());
     }
 }

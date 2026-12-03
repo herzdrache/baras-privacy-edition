@@ -23,10 +23,12 @@ use crate::types::UiSessionState;
 
 const LIB_TABLE: &str = "hist-lib-table";
 
-
 /// Content multi-select: one entry per tag, keyed by its label
 fn tag_entries() -> Vec<Entry> {
-    ContentTag::ALL.iter().map(|t| (t.label().to_string(), vec![t.label().to_string()])).collect()
+    ContentTag::ALL
+        .iter()
+        .map(|t| (t.label().to_string(), vec![t.label().to_string()]))
+        .collect()
 }
 
 pub fn fmt_bytes(b: u64) -> String {
@@ -45,17 +47,43 @@ fn matches(row: &LibraryRow, tags: &[ContentTag], favorites_only: bool, search: 
     let content_ok = tags.is_empty() || tags.iter().any(|t| row.content.contains(t));
     let search_ok = search.is_empty()
         || row.filename.to_lowercase().contains(search)
-        || row.character.as_deref().is_some_and(|c| c.to_lowercase().contains(search))
+        || row
+            .character
+            .as_deref()
+            .is_some_and(|c| c.to_lowercase().contains(search))
         || row.areas.iter().any(|a| a.to_lowercase().contains(search))
-        || row.tags.iter().chain(row.run_tags.iter()).any(|t| t.to_lowercase().contains(search))
+        || row
+            .tags
+            .iter()
+            .chain(row.run_tags.iter())
+            .any(|t| t.to_lowercase().contains(search))
         || row.note.to_lowercase().contains(search);
     content_ok && (!favorites_only || row.favorite) && search_ok
 }
 
-/// Clipboard via the page's navigator; paths can hold backslashes on Windows
-fn copy_to_clipboard(text: &str) {
-    let escaped = text.replace('\\', "\\\\").replace('`', "\\`").replace("${", "\\${");
-    let _ = js_sys::eval(&format!("navigator.clipboard.writeText(`{escaped}`)"));
+/// History missing or out of date: the next scan rewrites it
+/// Totals for the stat cards over the listed rows
+#[derive(Default)]
+struct CardStats {
+    bytes: u64,
+    pulls: u32,
+    pending: u32,
+    archived: u32,
+    archived_bytes: u64,
+    archived_saved: u64,
+}
+
+fn needs_scan(status: LogStatus) -> bool {
+    matches!(
+        status,
+        LogStatus::Stale | LogStatus::NoHistory | LogStatus::ArchivedStale
+    )
+}
+
+const LOCATIONS: [&str; 2] = ["Current", "Archived"];
+
+fn location_of(status: LogStatus) -> &'static str {
+    LOCATIONS[usize::from(status.is_archived())]
 }
 
 pub(super) fn tag_class(t: ContentTag) -> &'static str {
@@ -82,7 +110,12 @@ fn status_text(status: LogStatus) -> &'static str {
 }
 
 #[component]
-pub fn LibraryTab(state: Signal<UiSessionState>, backfill: Backfill, cleanup: Signal<Option<CleanupEvent>>, status: Resource<HistoryStatus>) -> Element {
+pub fn LibraryTab(
+    state: Signal<UiSessionState>,
+    backfill: Backfill,
+    cleanup: Signal<Option<CleanupEvent>>,
+    status: Resource<HistoryStatus>,
+) -> Element {
     let mut toast = use_toast();
     let opener = use_file_opener();
     let mut uploader = use_parsely_upload();
@@ -111,26 +144,28 @@ pub fn LibraryTab(state: Signal<UiSessionState>, backfill: Backfill, cleanup: Si
     // backend announces every log added or removed (cleanup, watcher). Both
     // callbacks run outside the Dioxus runtime, so they only bump a signal.
     let mut changes = use_signal(|| 0u32);
-    use_future(move || async move {
-        let closure = Closure::<dyn FnMut()>::new(move || {
-            let _ = changes.try_write().map(|mut w| *w += 1);
-        });
-        if let Some(w) = web_sys::window() {
-            let _ = w.add_event_listener_with_callback("parsely-upload-complete", closure.as_ref().unchecked_ref());
-        }
-        closure.forget();
-        let closure = Closure::new(move |_: JsValue| {
-            let _ = changes.try_write().map(|mut w| *w += 1);
-        });
-        api::tauri_listen("log-files-changed", &closure).await;
-        closure.forget();
-        // Opening a historical log or resuming live tailing moves the pin
-        let closure = Closure::new(move |_: JsValue| {
-            let _ = changes.try_write().map(|mut w| *w += 1);
-        });
-        api::tauri_listen("session-updated", &closure).await;
-        closure.forget();
+    let mut bump = move || {
+        let _ = changes.try_write().map(|mut w| *w += 1);
+    };
+    let parsely_listener = use_hook(|| {
+        let callback = Closure::<dyn FnMut()>::new(bump)
+            .into_js_value()
+            .unchecked_into::<js_sys::Function>();
+        web_sys::window()?
+            .add_event_listener_with_callback("parsely-upload-complete", &callback)
+            .ok()?;
+        Some(callback)
     });
+    use_drop(move || {
+        if let Some(callback) = &parsely_listener
+            && let Some(window) = web_sys::window()
+        {
+            let _ = window.remove_event_listener_with_callback("parsely-upload-complete", callback);
+        }
+    });
+    api::use_tauri_event("log-files-changed", move |_| bump());
+    // Opening a historical log or resuming live tailing moves the pin
+    api::use_tauri_event("session-updated", move |_| bump());
     use_effect(move || {
         if *changes.read() > 0 {
             rows.restart();
@@ -141,6 +176,9 @@ pub fn LibraryTab(state: Signal<UiSessionState>, backfill: Backfill, cleanup: Si
     let mut search = use_signal(|| state.read().history.library_search.clone());
     let mut tags = use_signal(|| state.read().history.library_tags.clone());
     let mut favorites_only = use_signal(|| state.read().history.library_favorites);
+    // Current and/or archived logs (empty = both), and only those awaiting a scan
+    let mut locations = use_signal(Vec::<String>::new);
+    let mut scan_only = use_signal(|| false);
     // Calendar pick: inclusive day bounds, or None for every day
     let mut day_range: Signal<Option<super::heatmap::DayRange>> = use_signal(|| None);
     let mut state = state;
@@ -156,34 +194,56 @@ pub fn LibraryTab(state: Signal<UiSessionState>, backfill: Backfill, cleanup: Si
     let loading = rows_read.is_none();
     use_restore_scroll(&[LIB_TABLE], !loading);
 
-    let total_bytes: u64 = all.iter().map(|r| r.size).sum();
-    // Archived: count, compressed bytes, and what compression saved (where the frame says)
-    let (archived, archived_bytes, archived_saved) = all
-        .iter()
-        .filter(|r| r.status.is_archived())
-        .fold((0u32, 0u64, 0u64), |(n, b, saved), r| {
-            (n + 1, b + r.size, saved + r.original_size.map_or(0, |o| o.saturating_sub(r.size)))
-        });
-
     // Every tag in use, for the tag inputs' completion list
-    let mut known_tags: Vec<&str> = all.iter().flat_map(|r| r.tags.iter().chain(r.run_tags.iter())).map(String::as_str).collect();
+    let mut known_tags: Vec<&str> = all
+        .iter()
+        .flat_map(|r| r.tags.iter().chain(r.run_tags.iter()))
+        .map(String::as_str)
+        .collect();
     known_tags.sort_unstable();
     known_tags.dedup();
 
-    let status_read = status.read();
-    let hs = status_read.as_ref().cloned().unwrap_or_default();
-    let pending = hs.stale + hs.unscanned;
-
     let q = search.read().to_lowercase();
     let picked_days = day_range.read().clone();
-    let visible: Vec<&LibraryRow> = all
+    // The calendar follows every filter but its own day pick, so the other
+    // days stay there to click
+    let filtered: Vec<&LibraryRow> = all
         .iter()
         .filter(|r| matches(r, &tags.read(), *favorites_only.read(), &q))
-        .filter(|r| picked_days.as_ref().is_none_or(|d| super::heatmap::in_range(&r.date, d)))
+        .filter(|r| locations.read().is_empty() || locations.read().iter().any(|l| l == location_of(r.status)))
+        .filter(|r| !*scan_only.read() || needs_scan(r.status))
         .collect();
-    let day_stats = super::heatmap::day_stats(all);
+    let day_stats = super::heatmap::day_stats(filtered.iter().copied());
+    let visible: Vec<&LibraryRow> = filtered
+        .into_iter()
+        .filter(|r| {
+            picked_days
+                .as_ref()
+                .is_none_or(|d| super::heatmap::in_range(&r.date, d))
+        })
+        .collect();
+    // The cards total what the table lists, day pick included
+    let mut stats = CardStats::default();
+    for r in &visible {
+        stats.bytes += r.size;
+        stats.pulls += r.pulls;
+        stats.pending += u32::from(needs_scan(r.status));
+        if r.status.is_archived() {
+            stats.archived += 1;
+            stats.archived_bytes += r.size;
+            // What compression saved, where the frame says
+            stats.archived_saved += r.original_size.map_or(0, |o| o.saturating_sub(r.size));
+        }
+    }
     // Rows render a page at a time; a filter change starts over
-    let page_key = format!("{q}|{:?}|{}|{:?}", *tags.read(), *favorites_only.read(), picked_days);
+    let page_key = format!(
+        "{q}|{:?}|{}|{:?}|{:?}|{}",
+        *tags.read(),
+        *favorites_only.read(),
+        picked_days,
+        *locations.read(),
+        *scan_only.read()
+    );
     let paged = use_paged(&page_key);
     let limit = paged.limit(&page_key);
     let shown = visible.len().min(limit);
@@ -196,9 +256,21 @@ pub fn LibraryTab(state: Signal<UiSessionState>, backfill: Backfill, cleanup: Si
         let sel = selected.read();
         all.iter().filter(|r| sel.contains(&r.path)).collect()
     };
-    let can_archive: Vec<String> = picked.iter().filter(|r| !r.status.is_archived() && !r.open).map(|r| r.path.clone()).collect();
-    let can_restore: Vec<String> = picked.iter().filter(|r| r.status.is_archived()).map(|r| r.filename.clone()).collect();
-    let can_delete: Vec<(String, String)> = picked.iter().filter(|r| !r.open).map(|r| (r.path.clone(), r.filename.clone())).collect();
+    let can_archive: Vec<String> = picked
+        .iter()
+        .filter(|r| !r.status.is_archived() && !r.open)
+        .map(|r| r.path.clone())
+        .collect();
+    let can_restore: Vec<String> = picked
+        .iter()
+        .filter(|r| r.status.is_archived())
+        .map(|r| r.filename.clone())
+        .collect();
+    let can_delete: Vec<(String, String)> = picked
+        .iter()
+        .filter(|r| !r.open)
+        .map(|r| (r.path.clone(), r.filename.clone()))
+        .collect();
     let all_visible_picked = !visible.is_empty() && visible.iter().all(|r| selected.read().contains(&r.path));
     let visible_paths: Vec<String> = visible.iter().map(|r| r.path.clone()).collect();
     let cleaning = matches!(*cleanup.read(), Some(CleanupEvent::Progress { .. }));
@@ -211,22 +283,22 @@ pub fn LibraryTab(state: Signal<UiSessionState>, backfill: Backfill, cleanup: Si
                 div { class: "history-cards library-stats",
                     div { class: "history-card",
                         div { class: "k", "Log files" }
-                        div { class: "v", "{all.len()}" }
-                        if pending > 0 {
-                            div { class: "sub warn", title: "Logs with no history yet, or history from an older version", "{pending} need a scan" }
+                        div { class: "v", "{total}" }
+                        if stats.pending > 0 {
+                            div { class: "sub warn", title: "Logs with no history yet, or history from an older version", "{stats.pending} need a scan" }
                         }
                     }
                     div { class: "history-card", div { class: "k", "Storage used" }
-                        div { class: "v", {fmt_bytes(total_bytes)} }
+                        div { class: "v", {fmt_bytes(stats.bytes)} }
                     }
                     div { class: "history-card", div { class: "k", "Archived" }
-                        div { class: "v", "{archived}" }
+                        div { class: "v", "{stats.archived}" }
                         div { class: "sub",
-                            {fmt_bytes(archived_bytes)}
-                            if archived_saved > 0 { " · saved {fmt_bytes(archived_saved)}" }
+                            {fmt_bytes(stats.archived_bytes)}
+                            if stats.archived_saved > 0 { " · saved {fmt_bytes(stats.archived_saved)}" }
                         }
                     }
-                    div { class: "history-card", div { class: "k", "Pulls recorded" } div { class: "v", "{hs.pulls}" } }
+                    div { class: "history-card", div { class: "k", "Pulls recorded" } div { class: "v", "{stats.pulls}" } }
                 }
             }
 
@@ -247,7 +319,15 @@ pub fn LibraryTab(state: Signal<UiSessionState>, backfill: Backfill, cleanup: Si
                         tags.set(ContentTag::ALL.iter().copied().filter(|t| picked.iter().any(|p| p == t.label())).collect());
                     },
                 }
+                MultiSelect {
+                    any_label: "Current + archived",
+                    noun: "locations",
+                    entries: LOCATIONS.iter().map(|l| (l.to_string(), vec![l.to_string()])).collect::<Vec<_>>(),
+                    picked: locations.read().clone(),
+                    on_change: move |picked: Vec<String>| locations.set(picked),
+                }
                 ToggleSwitch { label: "Favorites", checked: *favorites_only.read(), on_change: move |v| favorites_only.set(v) }
+                ToggleSwitch { label: "Needs scan", checked: *scan_only.read(), on_change: move |v| scan_only.set(v) }
                 if let Some((from, to)) = picked_days.clone() {
                     span { class: "library-day-pick",
                         i { class: "fa-solid fa-calendar-day" }
@@ -263,6 +343,8 @@ pub fn LibraryTab(state: Signal<UiSessionState>, backfill: Backfill, cleanup: Si
                             search.set(String::new());
                             tags.set(Vec::new());
                             favorites_only.set(false);
+                            locations.set(Vec::new());
+                            scan_only.set(false);
                             super::scroll::scroll_to_top(LIB_TABLE);
                         },
                         i { class: "fa-solid fa-location-crosshairs" }
@@ -301,7 +383,7 @@ pub fn LibraryTab(state: Signal<UiSessionState>, backfill: Backfill, cleanup: Si
                                         }
                                     }
                                     let msg = if failed == 0 { format!("Restored {} logs", names.len()) } else { format!("Restored {} logs, {failed} failed", names.len() - failed) };
-                                    toast.show(msg, ToastSeverity::Normal);
+                                    toast.show(msg, if failed == 0 { ToastSeverity::Success } else { ToastSeverity::Normal });
                                     selected.set(HashSet::new());
                                     rows.restart();
                                 });
@@ -400,16 +482,27 @@ pub fn LibraryTab(state: Signal<UiSessionState>, backfill: Backfill, cleanup: Si
                                                 },
                                             }
                                         }
-                                        td { title: "{row.filename}\n{status}", "{row.date}" }
+                                        td { title: "{row.filename}\n{status}",
+                                            "{row.date}"
+                                            if archived {
+                                                i { class: "fa-solid fa-box-archive lib-status-icon" }
+                                            }
+                                            if needs_scan(row.status) {
+                                                i { class: "fa-solid fa-rotate lib-status-icon scan" }
+                                            }
+                                        }
                                         td { {row.character.clone().unwrap_or_else(|| "—".into())} }
                                         td { if row.server.is_empty() { "—" } else { "{row.server}" } }
-                                        td { {fmt_bytes(row.size)} }
+                                        td { class: "num", {fmt_bytes(row.size)} }
                                         td { class: "library-areas", title: "{area_names}",
                                             if row.content.is_empty() {
                                                 span { class: "pull-log-missing", "—" }
                                             }
                                             for t in row.content.iter() {
                                                 span { class: "lib-tag {tag_class(*t)}", {t.label()} }
+                                            }
+                                            for (label, tip) in row.link.tags() {
+                                                span { class: "lib-tag dc", title: "{tip}", "{label}" }
                                             }
                                             if !row.areas.is_empty() {
                                                 span { class: "library-area-names", "{area_names}" }
@@ -461,8 +554,8 @@ pub fn LibraryTab(state: Signal<UiSessionState>, backfill: Backfill, cleanup: Si
                                                 class: "btn btn-xs btn-ghost",
                                                 title: "Copy file path",
                                                 onclick: move |_| {
-                                                    copy_to_clipboard(&copy_path);
-                                                    toast.show("Path copied", ToastSeverity::Normal);
+                                                    crate::utils::copy_to_clipboard(&copy_path);
+                                                    toast.show("Path copied", ToastSeverity::Success);
                                                 },
                                                 i { class: "fa-solid fa-copy" }
                                             }
@@ -552,7 +645,7 @@ pub fn LibraryTab(state: Signal<UiSessionState>, backfill: Backfill, cleanup: Si
                 div { class: "modal-content library-cleanup", onclick: move |e| e.stop_propagation(),
                     div { class: "modal-header",
                         h3 { if targets.len() == 1 { "Delete log" } else { "Delete {targets.len()} logs" } }
-                        button { class: "btn btn-xs btn-ghost", onclick: move |_| confirm_delete.set(None), i { class: "fa-solid fa-xmark" } }
+                        button { title: "Close", class: "btn btn-xs btn-ghost", onclick: move |_| confirm_delete.set(None), i { class: "fa-solid fa-xmark" } }
                     }
                     div { class: "library-delete-body",
                         div { class: "library-preview warn",
@@ -586,7 +679,7 @@ pub fn LibraryTab(state: Signal<UiSessionState>, backfill: Backfill, cleanup: Si
                                 spawn(async move {
                                     match api::delete_logs(&paths).await {
                                         Ok(r) if r.failed.is_empty() => {
-                                            toast.show(format!("Deleted {}, freed {}", r.deleted, fmt_bytes(r.bytes_freed)), ToastSeverity::Normal);
+                                            toast.show(format!("Deleted {}, freed {}", r.deleted, fmt_bytes(r.bytes_freed)), ToastSeverity::Success);
                                             selected.set(HashSet::new());
                                             rows.restart();
                                             status.restart();

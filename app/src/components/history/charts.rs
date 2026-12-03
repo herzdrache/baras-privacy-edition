@@ -4,8 +4,10 @@
 //! table, so the charts follow the selection and filters for free. Clicking
 //! a point or bar publishes a `ChartPick` the table narrows itself to.
 
+use crate::display::MONTHS;
+use crate::theme::ActiveTheme;
+use crate::utils::css_var;
 use std::cell::RefCell;
-use crate::utils::{LightTheme, css_var};
 use std::rc::Rc;
 
 use dioxus::prelude::*;
@@ -19,7 +21,7 @@ use baras_types::history::PullRow;
 use crate::components::class_icons::{get_class_icon, get_role_icon};
 
 use crate::components::echarts::{
-    dispose_chart, init_chart, json_to_js, next_animation_frame, on_column_click, set_js_fn, set_option_replace,
+    dispose_chart, escape, init_chart, json_to_js, next_animation_frame, on_column_click, set_js_fn, set_option_replace,
 };
 
 /// What a chart click selects. Carried on every data item as `pick`, so the
@@ -59,27 +61,24 @@ const EHPS_ID: &str = "hist-chart-ehps";
 const NIGHTS_ID: &str = "hist-chart-nights";
 const CHART_IDS: [&str; 3] = [DPS_ID, EHPS_ID, NIGHTS_ID];
 /// Kill / wipe colours for the hover dot and the tooltip's result line
-const KILL_COLOR: &str = "#2ecc71";
-const WIPE_COLOR: &str = "#e74c3c";
-const NO_KILL_COLOR: &str = "#6c7a89";
+const KILL_COLOR: &str = "--color-success";
+const WIPE_COLOR: &str = "--color-error";
+const NO_KILL_COLOR: &str = "--text-disabled";
 
 /// `Sep 12 19:15:03` from an ISO timestamp. Each pull gets its own category
 /// (seconds keep same-minute pulls apart); the axis label formatter shows
 /// only the day, the tooltip shows all of it.
 fn pull_label(iso: &str) -> String {
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    let month = iso.get(5..7).and_then(|m| m.parse::<usize>().ok()).and_then(|m| MONTHS.get(m.wrapping_sub(1)));
+    let month = iso
+        .get(5..7)
+        .and_then(|m| m.parse::<usize>().ok())
+        .and_then(|m| MONTHS.get(m.wrapping_sub(1)));
     let day = iso.get(8..10).and_then(|d| d.parse::<u32>().ok());
-    let time = iso.get(11..19).unwrap_or("");
+    let time = crate::display::clock_iso(crate::display::clock_12h(), iso, true);
     match (month, day) {
         (Some(m), Some(d)) => format!("{m} {d} {time}"),
         _ => iso.to_string(),
     }
-}
-
-/// Minimal HTML escape for names placed in the tooltip markup
-fn escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
 /// A pull point: its value plus what the tooltip shows (character with role
@@ -91,9 +90,11 @@ fn pull_point(r: &PullRow, value: i64, shown: String) -> Value {
         Some(pct) => (format!("Wipe · {pct:.1} %"), WIPE_COLOR),
         None => ("Wipe".to_string(), WIPE_COLOR),
     };
+    let result_color = css_var(result_color);
     json!({
         "value": value,
         "pick": ChartPick::Pull { filename: r.filename.clone(), start_ms: r.start_ms },
+        "when": pull_label(&r.timestamp),
         // Invisible until hovered (the series' emphasis), but still a click target
         "itemStyle": { "color": result_color, "opacity": 0 },
         "who": escape(&r.character),
@@ -105,14 +106,16 @@ fn pull_point(r: &PullRow, value: i64, shown: String) -> Value {
     })
 }
 
-/// Tooltip body for pull charts (axis trigger); reads the `pull_point` fields
-/// of the series that has a point at this pull (one role line per pull)
-const PULL_TOOLTIP: &str = "var p = params.filter(function (x) { return x.data && x.data.who; })[0] || params[0], d = p.data || {};\
-    var img = function (u) { return u ? '<img src=\"' + u + '\" style=\"width:16px;height:16px;vertical-align:-3px;margin-right:4px\">' : ''; };\
-    return '<div style=\"font-size:11px;opacity:.7;margin-bottom:2px\">' + p.name + '</div>'\
-      + '<div>' + img(d.role) + img(d.disc) + '<b>' + (d.who || '') + '</b></div>'\
-      + '<div>' + p.marker + p.seriesName + ': <b>' + (d.shown || p.value) + '</b></div>'\
-      + '<div style=\"color:' + d.rc + ';font-weight:600\">' + (d.result || '') + '</div>';";
+/// Tooltip body for pull charts (axis trigger); reads the `pull_point` fields.
+/// Role lines count their own pulls, so a column can hold one pull per role:
+/// each gets its own block.
+const PULL_TOOLTIP: &str = "var img = function (u) { return u ? '<img src=\"' + u + '\" style=\"width:16px;height:16px;vertical-align:-3px;margin-right:4px\">' : ''; };\
+    return params.filter(function (x) { return x.data && x.data.who; }).map(function (p) { var d = p.data;\
+      return '<div style=\"font-size:11px;opacity:.7;margin-bottom:2px\">' + d.when + '</div>'\
+        + '<div>' + img(d.role) + img(d.disc) + '<b>' + d.who + '</b></div>'\
+        + '<div>' + p.marker + p.seriesName + ': <b>' + (d.shown || p.value) + '</b></div>'\
+        + '<div style=\"color:' + d.rc + ';font-weight:600\">' + (d.result || '') + '</div>';\
+    }).join('<div style=\"height:6px\"></div>');";
 
 fn base_option(title: &str) -> Value {
     json!({
@@ -139,13 +142,10 @@ fn pull_axis(labels: Vec<String>) -> Value {
 /// Axis labels at period boundaries only, keyed by point index: months
 /// while they fit, then quarters, then years. The points themselves stay
 /// evenly spaced and unlabelled; the tooltip has their time.
-fn period_ticks(timestamps: &[&str]) -> Value {
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    let ym = |ts: &str| -> Option<(u32, u32)> {
-        Some((ts.get(..4)?.parse().ok()?, ts.get(5..7)?.parse().ok()?))
-    };
+pub(super) fn period_ticks(timestamps: &[&str]) -> Value {
+    let ym = |ts: &str| -> Option<(u32, u32)> { Some((ts.get(..4)?.parse().ok()?, ts.get(5..7)?.parse().ok()?)) };
     let month = |(y, m): (u32, u32)| format!("{} {y}", MONTHS[(m as usize).saturating_sub(1).min(11)]);
-    let quarter = |(y, m): (u32, u32)| format!("Q{} {y}", (m + 2) / 3);
+    let quarter = |(y, m): (u32, u32)| format!("Q{} {y}", m.div_ceil(3));
     let year = |(y, _): (u32, u32)| y.to_string();
     let ticks = |label: &dyn Fn((u32, u32)) -> String| -> Vec<(usize, String)> {
         let mut out: Vec<(usize, String)> = Vec::new();
@@ -169,62 +169,74 @@ fn period_ticks(timestamps: &[&str]) -> Value {
     Value::Object(t.into_iter().map(|(i, l)| (i.to_string(), Value::String(l))).collect())
 }
 
+/// Label, tick and gridline of a category axis at the `period_ticks` indices only
+pub(super) fn apply_period_ticks(js: &JsValue, ticks: &Value) {
+    let show = format!("var t = {ticks}; return t[i] !== undefined;");
+    set_js_fn(
+        js,
+        &["xAxis", "axisLabel", "formatter"],
+        "v, i",
+        &format!("var t = {ticks}; return t[i] || '';"),
+    );
+    set_js_fn(js, &["xAxis", "axisLabel", "interval"], "i, v", &show);
+    set_js_fn(js, &["xAxis", "axisTick", "interval"], "i, v", &show);
+    set_js_fn(js, &["xAxis", "splitLine", "interval"], "i, v", &show);
+}
+
 /// Lines on the DPS / EHPS charts: the role played on the pull (as recorded,
 /// `Role` Debug names), its legend label and colour; unknown role last
 const ROLE_SERIES: [(Option<&str>, &str, &str); 4] = [
-    (Some("Dps"), "DPS", "#e74c3c"),
-    (Some("Tank"), "Tank", "#4a9eff"),
-    (Some("Healer"), "Healer", "#2ecc71"),
-    (None, "Unknown role", "#9a9aa2"),
+    (Some("Dps"), "DPS", "--text-red"),
+    (Some("Tank"), "Tank", "--text-blue"),
+    (Some("Healer"), "Healer", "--text-green"),
+    (None, "Unknown role", "--text-muted"),
 ];
 
-/// One point per pull where the logging character has the metric, in
-/// chronological order, one line per role played (gaps between a role's
-/// pulls are bridged); the tooltip says who played and whether it was a kill.
+/// One point per pull where the logging character has the metric, one line
+/// per role played. Each role numbers its own pulls from 1 in chronological
+/// order, so the lines overlay as progressions: a shared order would stretch
+/// one role's line across months of another's. The tooltip has the date.
 fn metric_option(rows: &[PullRow], title: &str, pick: impl Fn(&PullRow) -> Option<i64>) -> Option<Value> {
-    let points: Vec<(&PullRow, i64)> = rows.iter().filter_map(|r| pick(r).filter(|v| *v > 0).map(|v| (r, v))).collect();
-    if points.is_empty() {
-        return None;
-    }
-    let labels: Vec<String> = points.iter().map(|(r, _)| pull_label(&r.timestamp)).collect();
-    let ticks = period_ticks(&points.iter().map(|(r, _)| r.timestamp.as_str()).collect::<Vec<_>>());
     let series: Vec<Value> = ROLE_SERIES
         .iter()
         .filter_map(|(role, name, color)| {
-            let data: Vec<Value> = points
+            let data: Vec<Value> = rows
                 .iter()
-                .map(|(r, v)| match r.role.as_deref() == *role {
-                    true => pull_point(r, *v, formatting::format_compact(*v, false)),
-                    false => Value::Null,
+                .filter(|r| r.role.as_deref() == *role)
+                .filter_map(|r| {
+                    pick(r)
+                        .filter(|v| *v > 0)
+                        .map(|v| pull_point(r, v, formatting::format_compact(v, false)))
                 })
                 .collect();
-            data.iter().any(|d| !d.is_null()).then(|| {
+            (!data.is_empty()).then(|| {
                 json!({
                     // No markers; the hover dot takes the pull's kill / wipe colour
-                    "type": "line", "name": name, "data": data, "connectNulls": true,
+                    "type": "line", "name": name, "data": data,
                     "symbol": "circle", "symbolSize": 9, "showAllSymbol": true,
                     "emphasis": { "itemStyle": { "opacity": 1 } },
-                    "itemStyle": { "color": color },
-                    "lineStyle": { "color": color, "width": 1.5 },
+                    "itemStyle": { "color": css_var(color) },
+                    "lineStyle": { "color": css_var(color), "width": 1.5 },
                 })
             })
         })
         .collect();
+    let count = series.iter().filter_map(|s| s["data"].as_array()).map(Vec::len).max()?;
     let mut opt = base_option(title);
     opt["_pull_tooltip"] = json!(true);
-    opt["xAxis"] = pull_axis(labels);
-    // Read by the effect to install the boundary-only label/tick/gridline functions
-    opt["_ticks"] = ticks;
-    // A boundary label reads as "from here on", so it hangs to the right of its tick
-    opt["xAxis"]["axisLabel"]["align"] = json!("left");
-    opt["xAxis"]["splitLine"] = json!({ "show": true, "lineStyle": { "color": css_var("--border-light"), "type": "dashed" } });
+    opt["xAxis"] = pull_axis((1..=count).map(|i| i.to_string()).collect());
+    opt["xAxis"]["name"] = json!("Pull #");
+    opt["xAxis"]["nameLocation"] = json!("middle");
+    opt["xAxis"]["nameGap"] = json!(22);
+    opt["xAxis"]["nameTextStyle"] = json!({ "color": css_var("--text-muted"), "fontSize": 10 });
+    opt["grid"]["bottom"] = json!(40);
     opt["yAxis"] = json!({ "type": "value", "axisLabel": { "color": css_var("--text-muted") }, "splitLine": { "lineStyle": { "color": css_var("--border-light") } }, "scale": true });
     opt["dataZoom"] = json!([{ "type": "inside", "zoomOnMouseWheel": true, "moveOnMouseMove": true }]);
     // Legend only when more than one role shows; clicking an entry hides that line.
     // Under the axis labels, so it never runs into the title
     if series.len() > 1 {
         opt["legend"] = json!({ "bottom": 0, "left": "center", "itemWidth": 14, "itemHeight": 8, "textStyle": { "color": css_var("--text-muted"), "fontSize": 10 } });
-        opt["grid"]["bottom"] = json!(48);
+        opt["grid"]["bottom"] = json!(58);
     }
     opt["series"] = Value::Array(series);
     Some(opt)
@@ -249,14 +261,16 @@ fn ttk_option(rows: &[PullRow]) -> Option<Value> {
     opt["_ticks"] = ticks;
     opt["_mmss"] = json!(true);
     opt["xAxis"]["axisLabel"]["align"] = json!("left");
-    opt["xAxis"]["splitLine"] = json!({ "show": true, "lineStyle": { "color": css_var("--border-light"), "type": "dashed" } });
+    opt["xAxis"]["splitLine"] =
+        json!({ "show": true, "lineStyle": { "color": css_var("--border-light"), "type": "dashed" } });
     opt["yAxis"] = json!({ "type": "value", "axisLabel": { "color": css_var("--text-muted") }, "splitLine": { "lineStyle": { "color": css_var("--border-light") } }, "scale": true });
     opt["dataZoom"] = json!([{ "type": "inside", "zoomOnMouseWheel": true, "moveOnMouseMove": true }]);
     opt["series"] = json!([{
         "type": "line", "name": "Time to kill", "data": data, "symbol": "circle", "symbolSize": 9, "showAllSymbol": true,
         "emphasis": { "itemStyle": { "opacity": 1 } },
-        "itemStyle": { "color": KILL_COLOR },
-        "lineStyle": { "color": KILL_COLOR, "width": 1.5 }, "areaStyle": { "color": KILL_COLOR, "opacity": 0.08 },
+        "itemStyle": { "color": css_var(KILL_COLOR) },
+        // No fill: the axis does not start at zero, so an area's height would mean nothing
+        "lineStyle": { "color": css_var(KILL_COLOR), "width": 1.5 },
     }]);
     Some(opt)
 }
@@ -280,7 +294,7 @@ fn previous_day(date: &str) -> String {
     let days_in = |y: u32, m: u32| match m {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
-        _ if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) => 29,
+        _ if y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400)) => 29,
         _ => 28,
     };
     let (y, m, d) = match (m, d) {
@@ -313,11 +327,14 @@ fn nights_option(rows: &[PullRow]) -> Option<Value> {
     let data: Vec<Value> = nights
         .iter()
         .map(|n| {
-            let pick = ChartPick::Night { character: n.0.0.clone(), date: n.0.1.clone() };
+            let pick = ChartPick::Night {
+                character: n.0.0.clone(),
+                date: n.0.1.clone(),
+            };
             if n.3 {
-                json!({ "value": n.2, "pick": pick, "itemStyle": { "color": KILL_COLOR, "borderRadius": 2 } })
+                json!({ "value": n.2, "pick": pick, "itemStyle": { "color": css_var(KILL_COLOR), "borderRadius": 2 } })
             } else {
-                json!({ "value": n.2, "pick": pick, "itemStyle": { "color": NO_KILL_COLOR, "borderRadius": 2 } })
+                json!({ "value": n.2, "pick": pick, "itemStyle": { "color": css_var(NO_KILL_COLOR), "borderRadius": 2 } })
             }
         })
         .collect();
@@ -345,7 +362,14 @@ fn options(rows: &[PullRow], kills_only: bool) -> [(&'static str, Option<Value>)
     [
         (DPS_ID, metric_option(rows, "DPS", |r| r.dps)),
         (EHPS_ID, metric_option(rows, "EHPS", |r| r.ehps)),
-        (NIGHTS_ID, if kills_only { ttk_option(rows) } else { nights_option(rows) }),
+        (
+            NIGHTS_ID,
+            if kills_only {
+                ttk_option(rows)
+            } else {
+                nights_option(rows)
+            },
+        ),
     ]
 }
 
@@ -358,10 +382,10 @@ pub fn PullCharts(pulls: Resource<Option<Vec<PullRow>>>, pick: Signal<Option<Cha
     // The effect keeps its first closure, so it rebuilds from the resource
     // itself rather than capturing this render's options. The chart divs
     // exist after this render; two frames give them a size.
-    let light_theme = try_use_context::<LightTheme>();
+    let active_theme = try_use_context::<ActiveTheme>();
     use_effect(move || {
         // Colours resolve from CSS when the options are built: rebuild on a theme flip
-        if let Some(LightTheme(t)) = light_theme {
+        if let Some(ActiveTheme(t)) = active_theme {
             t.read();
         }
         let charts = options(&chronological(&pulls), kills_only);
@@ -375,15 +399,15 @@ pub fn PullCharts(pulls: Resource<Option<Vec<PullRow>>>, pick: Signal<Option<Cha
                     Some(option) => {
                         if let (Some(chart), Some(js)) = (init_chart(id), json_to_js(option)) {
                             if let Some(ticks) = option.get("_ticks") {
-                                // Period boundaries only: label, tick and gridline share one index set
-                                let show = format!("var t = {ticks}; return t[i] !== undefined;");
-                                set_js_fn(&js, &["xAxis", "axisLabel", "formatter"], "v, i", &format!("var t = {ticks}; return t[i] || '';"));
-                                set_js_fn(&js, &["xAxis", "axisLabel", "interval"], "i, v", &show);
-                                set_js_fn(&js, &["xAxis", "axisTick", "interval"], "i, v", &show);
-                                set_js_fn(&js, &["xAxis", "splitLine", "interval"], "i, v", &show);
+                                apply_period_ticks(&js, ticks);
                             } else {
                                 // Day only on the axis ("Sep 12"); the category keeps the time for the tooltip
-                                set_js_fn(&js, &["xAxis", "axisLabel", "formatter"], "v", "var p = v.split(' '); return p.length > 2 ? p[0] + ' ' + p[1] : v;");
+                                set_js_fn(
+                                    &js,
+                                    &["xAxis", "axisLabel", "formatter"],
+                                    "v",
+                                    "var p = v.split(' '); return p.length > 2 ? p[0] + ' ' + p[1] : v;",
+                                );
                             }
                             if option.get("_mmss").is_some() {
                                 let mmss = "var m = Math.floor(v / 60), s = Math.floor(v % 60); return m + ':' + (s < 10 ? '0' : '') + s;";
@@ -396,7 +420,8 @@ pub fn PullCharts(pulls: Resource<Option<Vec<PullRow>>>, pick: Signal<Option<Cha
                             set_option_replace(&chart, &js);
                             // A click anywhere in a pull's column picks it (what the tooltip shows)
                             let handler = Closure::new(move |data: JsValue| {
-                                let hit = js_sys::Reflect::get(&data, &JsValue::from_str("pick")).unwrap_or(JsValue::NULL);
+                                let hit =
+                                    js_sys::Reflect::get(&data, &JsValue::from_str("pick")).unwrap_or(JsValue::NULL);
                                 if let Ok(hit) = serde_wasm_bindgen::from_value::<ChartPick>(hit) {
                                     // Outside the Dioxus runtime (JS callback), so never panic on a lock
                                     let _ = pick.try_write().map(|mut w| {
@@ -420,11 +445,13 @@ pub fn PullCharts(pulls: Resource<Option<Vec<PullRow>>>, pick: Signal<Option<Cha
         }
     });
 
+    // Still fetching: an empty card, not the "nothing recorded" text
+    let loading = pulls.read().is_none();
     rsx! {
         div { class: "history-charts",
-            ChartSlot { id: DPS_ID, has_data: dps.is_some(), empty: "No DPS recorded for you on these pulls" }
-            ChartSlot { id: EHPS_ID, has_data: ehps.is_some(), empty: "No healing recorded for you on these pulls" }
-            ChartSlot { id: NIGHTS_ID, has_data: nights.is_some(), empty: "No pulls" }
+            ChartSlot { id: DPS_ID, has_data: dps.is_some(), loading, empty: "No DPS recorded for you on these pulls" }
+            ChartSlot { id: EHPS_ID, has_data: ehps.is_some(), loading, empty: "No healing recorded for you on these pulls" }
+            ChartSlot { id: NIGHTS_ID, has_data: nights.is_some(), loading, empty: "No pulls" }
         }
     }
 }
@@ -432,10 +459,12 @@ pub fn PullCharts(pulls: Resource<Option<Vec<PullRow>>>, pick: Signal<Option<Cha
 /// The chart's DOM host, or the empty-state text. Keyed on `has_data` so the
 /// host element is recreated (and the ECharts instance re-bound) on change.
 #[component]
-fn ChartSlot(id: &'static str, has_data: bool, empty: &'static str) -> Element {
+fn ChartSlot(id: &'static str, has_data: bool, loading: bool, empty: &'static str) -> Element {
     rsx! {
         if has_data {
             div { id: "{id}", class: "history-chart" }
+        } else if loading {
+            div { class: "history-chart" }
         } else {
             div { class: "history-chart chart-empty", "{empty}" }
         }

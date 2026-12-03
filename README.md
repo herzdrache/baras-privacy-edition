@@ -1,6 +1,8 @@
 # BARAS Privacy Edition
 
-A community fork of [BARAS](https://github.com/baras-app/baras) based on v2026.11.13. It adds configurable player aliases to the local OBS browser source while retaining original names in the desktop overlays.
+A community fork of [BARAS](https://github.com/baras-app/baras) based on v2026.12.3. It adds configurable player aliases to the local OBS browser source while retaining original names in the desktop overlays.
+
+[Download BARAS Privacy Edition v2026.12.3 for Windows](https://github.com/herzdrache/baras-privacy-edition/releases/tag/privacy-v2026.12.3)
 
 [Setup and screenshots (English / Deutsch)](docs/PRIVACY-EDITION.md) · [Release verification](docs/RELEASE-VERIFICATION.md)
 
@@ -33,13 +35,15 @@ See the [installation guide](https://baras-app.github.io/getting-started/install
 | Linux         | ✔️ X11, Wayland Native   |
 | MacOS         | 🟡 Native (experimental) |
 
+A Nix flake is available [here](https://github.com/Axiaaa/baras-flake).
+
 ## Building from Source
 
 ### Prerequisites
 
 - [Rust](https://rustup.rs/) (stable toolchain)
 - `wasm32-unknown-unknown` target: `rustup target add wasm32-unknown-unknown`
-- [Dioxus CLI](https://dioxuslabs.com/): `cargo install dioxus-cli`
+- [Dioxus CLI](https://dioxuslabs.com/): `cargo install dioxus-cli` (use the latest release; older versions can cause build issues)
 - [Tauri CLI](https://v2.tauri.app/): `cargo install tauri-cli`
 - [just](https://github.com/casey/just) command runner (optional, for convenience commands)
 
@@ -49,7 +53,7 @@ See the [installation guide](https://baras-app.github.io/getting-started/install
 sudo apt-get install -y \
   libwebkit2gtk-4.1-dev \
   libjavascriptcoregtk-4.1-dev \
-  libappindicator3-dev \
+  libayatana-appindicator3-dev \
   librsvg2-dev \
   patchelf \
   libxdo-dev \
@@ -67,6 +71,12 @@ just dev
 
 This runs `cargo tauri dev` with the frontend served on `localhost:1420`.
 
+`just dev` keeps its settings, history and caches in a separate `baras-privacy-dev` config directory (set through
+`BARAS_PRIVACY_TEST_PROFILE`), so it uses separate app data. `just dev-seed` copies selected Privacy Edition assets into it. Set a separate
+combat log directory before testing. `just dev-live` uses the installed Privacy Edition profile.
+
+Before opening a pull request, `just lint` and `just test` run the same checks as CI.
+
 ### Release Build
 
 Build the parse-worker sidecar and bundle platform-specific artifacts:
@@ -81,7 +91,7 @@ There is no cross-platform compilation, the file type produced depends on your o
 - **Windows**: NSIS installer in `target/release/bundle/nsis/`
 - **macOS**: `.dmg` in `target/release/bundle/dmg/`
 
-**Note:** You will receive an error message informing you that the compiled application is unsigned. This does not prevent the application from running.
+A Windows build without a configured code-signing certificate produces an unsigned installer.
 
 ### Manual Steps
 
@@ -102,7 +112,12 @@ cp target/release/baras-parse-worker app/src-tauri/binaries/baras-parse-worker-<
 cd app && cargo tauri build
 ```
 
+For an isolated Windows build and OBS preview, see the [Privacy Edition Windows test instructions](docs/PRIVACY-EDITION.md#windows-test-build-with-fictional-players).
+
 ### Validate Definitions
+
+> **Deprecated.** This tool drives timers with its own copy of the app's loop and drifts from it.
+> Check timers in the app instead: Data Explorer → Replay → Timers.
 
 The `baras-validate` CLI tool replays combat logs against encounter definitions:
 
@@ -114,8 +129,8 @@ cargo run --bin baras-validate -- --boss revan --log test-log-files/operations/h
 
 Application configuration directories are stored in:
 
-- **Windows**: `%APPDATA%\baras\`
-- **Linux/macOS**: `~/.config/baras/`
+- **Windows**: `%APPDATA%\baras-privacy\`
+- **Linux/macOS**: `~/.config/baras-privacy/`
 
 - `config.toml` - the primary configuration file saving global settings and overlay profiles
 - `encounters` - timer definitions for bosses. Adding a file in the same format will load it into the app.
@@ -127,7 +142,7 @@ BARAS is a fan-made project and is not affiliated with, endorsed by, or connecte
 
 Star Wars: The Old Republic and all related properties, including logos, character names, and game assets, are trademarks or registered trademarks of Lucasfilm Ltd. and/or Electronic Arts Inc.
 
-This project is provided free of charge for personal, non-commercial use only.
+BARAS is free. Its source code is available under the MIT License, so you can use, modify and share it.
 
 ## License
 

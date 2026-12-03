@@ -16,9 +16,8 @@
 mod backfill;
 
 use arrow::array::{
-    ArrayBuilder, ArrayRef, BooleanBuilder, Float32Builder, Int32Builder, Int64Builder, ListArray,
-    StringBuilder, StructArray, TimestampMillisecondBuilder, UInt32Builder, UInt64Builder,
-    UInt8Builder,
+    ArrayBuilder, ArrayRef, BooleanBuilder, Float32Builder, Int32Builder, Int64Builder, ListArray, StringBuilder,
+    StructArray, TimestampMillisecondBuilder, UInt32Builder, UInt64Builder,
 };
 use arrow::buffer::{NullBuffer, OffsetBuffer};
 use arrow::datatypes::{DataType, Field, Fields, Schema, TimeUnit};
@@ -26,10 +25,9 @@ use arrow::record_batch::RecordBatch;
 use baras_core::combat_log::{CombatEvent, EntityType, LogParser};
 use baras_core::context::{parse_log_filename, resolve};
 use baras_core::dsl::{build_area_index, load_area_config, load_bosses_with_custom};
-use baras_core::game_data::defense_type;
 use baras_core::signal_processor::{
-    check_counter_signal_triggers, check_counter_timer_triggers, check_entity_phase_transitions,
-    check_timer_phase_transitions, EventProcessor, GameSignal, SignalHandler,
+    EventProcessor, GameSignal, SignalHandler, check_counter_signal_triggers, check_counter_timer_triggers,
+    check_entity_phase_transitions, check_timer_phase_transitions,
 };
 use baras_core::state::{ParseWorkerOutput, SessionCache};
 use baras_core::storage::encounter_filename;
@@ -42,6 +40,7 @@ use parquet::basic::Compression;
 use parquet::file::properties::WriterProperties;
 use rayon::prelude::*;
 use std::fs::{self, File};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use tracing_subscriber::filter::EnvFilter;
@@ -110,8 +109,7 @@ struct FastEncounterWriter {
     // Shield attribution context
     shield_effect_ids: Int64Builder,
     shield_source_ids: Int64Builder,
-    shield_positions: UInt8Builder,
-    shield_estimated_maxes: Int64Builder,
+    shield_amounts: Int64Builder,
     shield_list_offsets: Vec<Option<(usize, usize)>>,
     // Row count
     len: usize,
@@ -169,8 +167,7 @@ impl FastEncounterWriter {
             difficulty: StringBuilder::with_capacity(capacity, capacity * 8),
             shield_effect_ids: Int64Builder::with_capacity(capacity),
             shield_source_ids: Int64Builder::with_capacity(capacity),
-            shield_positions: UInt8Builder::with_capacity(capacity),
-            shield_estimated_maxes: Int64Builder::with_capacity(capacity),
+            shield_amounts: Int64Builder::with_capacity(capacity),
             shield_list_offsets: Vec::with_capacity(capacity),
             len: 0,
         }
@@ -185,15 +182,12 @@ impl FastEncounterWriter {
 
         // Source entity
         self.source_id.append_value(event.source_entity.log_id);
-        self.source_name
-            .append_value(resolve(event.source_entity.name));
-        self.source_class_id
-            .append_value(event.source_entity.class_id);
+        self.source_name.append_value(resolve(event.source_entity.name));
+        self.source_class_id.append_value(event.source_entity.class_id);
         self.source_entity_type
             .append_value(entity_type_str(&event.source_entity.entity_type));
         self.source_hp.append_value(event.source_entity.health.0);
-        self.source_max_hp
-            .append_value(event.source_entity.health.1);
+        self.source_max_hp.append_value(event.source_entity.health.1);
         let src_pos = event.source_entity.position;
         self.source_x.append_option(src_pos.map(|p| p.x));
         self.source_y.append_option(src_pos.map(|p| p.y));
@@ -202,15 +196,12 @@ impl FastEncounterWriter {
 
         // Target entity
         self.target_id.append_value(event.target_entity.log_id);
-        self.target_name
-            .append_value(resolve(event.target_entity.name));
-        self.target_class_id
-            .append_value(event.target_entity.class_id);
+        self.target_name.append_value(resolve(event.target_entity.name));
+        self.target_class_id.append_value(event.target_entity.class_id);
         self.target_entity_type
             .append_value(entity_type_str(&event.target_entity.entity_type));
         self.target_hp.append_value(event.target_entity.health.0);
-        self.target_max_hp
-            .append_value(event.target_entity.health.1);
+        self.target_max_hp.append_value(event.target_entity.health.1);
         let tgt_pos = event.target_entity.position;
         self.target_x.append_option(tgt_pos.map(|p| p.x));
         self.target_y.append_option(tgt_pos.map(|p| p.y));
@@ -223,11 +214,9 @@ impl FastEncounterWriter {
 
         // Effect
         self.effect_id.append_value(event.effect.effect_id);
-        self.effect_name
-            .append_value(resolve(event.effect.effect_name));
+        self.effect_name.append_value(resolve(event.effect.effect_name));
         self.effect_type_id.append_value(event.effect.type_id);
-        self.effect_type_name
-            .append_value(resolve(event.effect.type_name));
+        self.effect_type_name.append_value(resolve(event.effect.type_name));
 
         // Damage details
         self.dmg_amount.append_value(event.details.dmg_amount);
@@ -237,13 +226,11 @@ impl FastEncounterWriter {
         self.dmg_type.append_value(resolve(event.details.dmg_type));
         self.is_crit.append_value(event.details.is_crit);
         self.is_reflect.append_value(event.details.is_reflect);
-        self.defense_type_id
-            .append_value(event.details.defense_type_id);
+        self.defense_type_id.append_value(event.details.defense_type_id);
 
         // Healing details
         self.heal_amount.append_value(event.details.heal_amount);
-        self.heal_effective
-            .append_value(event.details.heal_effective);
+        self.heal_effective.append_value(event.details.heal_effective);
 
         // Other combat values
         self.threat.append_value(event.details.threat);
@@ -262,18 +249,11 @@ impl FastEncounterWriter {
         self.encounter_idx.append_value(encounter_idx);
         self.combat_time_secs.append_option(combat_time);
         self.phase_id.append_option(current_phase);
-        self.phase_name
-            .append_option(current_phase.and_then(|phase_id| {
-                boss_def.and_then(|def| {
-                    def.phases
-                        .iter()
-                        .find(|p| p.id == phase_id)
-                        .map(|p| p.name.as_str())
-                })
-            }));
+        self.phase_name.append_option(current_phase.and_then(|phase_id| {
+            boss_def.and_then(|def| def.phases.iter().find(|p| p.id == phase_id).map(|p| p.name.as_str()))
+        }));
         self.area_name.append_value(&cache.current_area.area_name);
-        self.boss_name
-            .append_option(boss_def.map(|d| d.name.as_str()));
+        self.boss_name.append_option(boss_def.map(|d| d.name.as_str()));
         self.difficulty
             .append_option(if cache.current_area.difficulty_name.is_empty() {
                 None
@@ -281,31 +261,19 @@ impl FastEncounterWriter {
                 Some(cache.current_area.difficulty_name.as_str())
             });
 
-        // Shield attribution context - capture active shields for damage events with absorption
-        let is_natural_shield = event.details.defense_type_id == defense_type::SHIELD
-            && event.details.dmg_effective == event.details.dmg_amount;
-
-        if event.details.dmg_absorbed > 0 && !is_natural_shield {
-            if let Some(enc) = cache.current_encounter() {
-                let shields = enc.get_shield_context(event.target_entity.log_id, event.timestamp);
-                if !shields.is_empty() {
-                    let start = self.shield_effect_ids.len();
-                    for s in &shields {
-                        self.shield_effect_ids.append_value(s.effect_id);
-                        self.shield_source_ids.append_value(s.source_id);
-                        self.shield_positions.append_value(s.position);
-                        self.shield_estimated_maxes.append_value(s.estimated_max);
-                    }
-                    self.shield_list_offsets
-                        .push(Some((start, self.shield_effect_ids.len())));
-                } else {
-                    self.shield_list_offsets.push(None);
-                }
-            } else {
-                self.shield_list_offsets.push(None);
-            }
-        } else {
+        // Shield credits of this event (computed once by the processor)
+        let credits = cache.shields.credits();
+        if credits.is_empty() {
             self.shield_list_offsets.push(None);
+        } else {
+            let start = self.shield_effect_ids.len();
+            for c in credits {
+                self.shield_effect_ids.append_value(c.effect_id);
+                self.shield_source_ids.append_value(c.source_id);
+                self.shield_amounts.append_value(c.amount);
+            }
+            self.shield_list_offsets
+                .push(Some((start, self.shield_effect_ids.len())));
         }
 
         self.len += 1;
@@ -323,21 +291,19 @@ impl FastEncounterWriter {
 
         let schema = ENCOUNTER_SCHEMA.clone();
 
-        // Build the active_shields List<Struct> array
-        let active_shields_array = {
+        // Build the shield_credits List<Struct> array
+        let shield_credits_array = {
             let struct_fields = Fields::from(vec![
                 Field::new("effect_id", DataType::Int64, false),
                 Field::new("source_id", DataType::Int64, false),
-                Field::new("position", DataType::UInt8, false),
-                Field::new("estimated_max", DataType::Int64, false),
+                Field::new("amount", DataType::Int64, false),
             ]);
             let struct_array = StructArray::try_new(
                 struct_fields.clone(),
                 vec![
                     Arc::new(self.shield_effect_ids.finish()) as ArrayRef,
                     Arc::new(self.shield_source_ids.finish()) as ArrayRef,
-                    Arc::new(self.shield_positions.finish()) as ArrayRef,
-                    Arc::new(self.shield_estimated_maxes.finish()) as ArrayRef,
+                    Arc::new(self.shield_amounts.finish()) as ArrayRef,
                 ],
                 None,
             )
@@ -419,7 +385,7 @@ impl FastEncounterWriter {
             Arc::new(self.area_name.finish()),
             Arc::new(self.boss_name.finish()),
             Arc::new(self.difficulty.finish()),
-            Arc::new(active_shields_array),
+            Arc::new(shield_credits_array),
         ];
 
         self.len = 0;
@@ -427,15 +393,10 @@ impl FastEncounterWriter {
     }
 
     /// Write a RecordBatch to a parquet file (can be called from any thread)
-    fn write_batch_to_file(
-        batch: RecordBatch,
-        path: PathBuf,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    fn write_batch_to_file(batch: RecordBatch, path: PathBuf) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let schema = batch.schema();
         let file = File::create(&path)?;
-        let props = WriterProperties::builder()
-            .set_compression(Compression::LZ4)
-            .build();
+        let props = WriterProperties::builder().set_compression(Compression::LZ4).build();
 
         let mut writer = ArrowWriter::try_new(file, schema, Some(props))?;
         writer.write(&batch)?;
@@ -445,11 +406,7 @@ impl FastEncounterWriter {
 
     fn build_schema() -> Arc<Schema> {
         Arc::new(Schema::new(vec![
-            Field::new(
-                "timestamp",
-                DataType::Timestamp(TimeUnit::Millisecond, None),
-                false,
-            ),
+            Field::new("timestamp", DataType::Timestamp(TimeUnit::Millisecond, None), false),
             Field::new("line_number", DataType::UInt64, false),
             Field::new("source_id", DataType::Int64, false),
             Field::new("source_name", DataType::Utf8, false),
@@ -496,16 +453,15 @@ impl FastEncounterWriter {
             Field::new("area_name", DataType::Utf8, false),
             Field::new("boss_name", DataType::Utf8, true),
             Field::new("difficulty", DataType::Utf8, true),
-            // Shield attribution context
+            // Shield attribution
             Field::new(
-                "active_shields",
+                "shield_credits",
                 DataType::List(Arc::new(Field::new(
                     "item",
                     DataType::Struct(Fields::from(vec![
                         Field::new("effect_id", DataType::Int64, false),
                         Field::new("source_id", DataType::Int64, false),
-                        Field::new("position", DataType::UInt8, false),
-                        Field::new("estimated_max", DataType::Int64, false),
+                        Field::new("amount", DataType::Int64, false),
                     ])),
                     true,
                 ))),
@@ -535,20 +491,16 @@ fn init_logging() {
         .from_env_lossy();
 
     // If BARAS_LOG_PATH is set, append to that file (shared with main app)
-    if let Ok(path) = std::env::var("BARAS_LOG_PATH") {
-        if let Ok(file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-        {
-            tracing_subscriber::fmt()
-                .with_env_filter(filter)
-                .with_target(true)
-                .with_ansi(false)
-                .with_writer(file)
-                .init();
-            return;
-        }
+    if let Ok(path) = std::env::var("BARAS_LOG_PATH")
+        && let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(&path)
+    {
+        tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_target(true)
+            .with_ansi(false)
+            .with_writer(file)
+            .init();
+        return;
     }
 
     // Fallback to stderr
@@ -562,6 +514,12 @@ fn init_logging() {
 fn main() {
     // Initialize tracing subscriber (parse-worker is separate process, needs its own)
     init_logging();
+    // The app discards stderr, so panic text goes to the log too
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        tracing::error!(%info, "Parse worker panicked");
+        default_hook(info);
+    }));
 
     let raw_args: Vec<String> = std::env::args().collect();
 
@@ -601,8 +559,7 @@ fn main() {
     }
 
     // User custom directory for definitions
-    let user_dir =
-        Some(baras_core::paths::app_config_dir().join("definitions").join("encounters"));
+    let user_dir = baras_core::paths::config_dir().map(|p| p.join("definitions").join("encounters"));
 
     // Build area index from both bundled and custom definitions (lightweight - only reads headers)
     // Custom definitions can override bundled ones (e.g., for new areas like flashpoints)
@@ -623,25 +580,21 @@ fn main() {
         }
 
         // Index custom definitions (can add new areas or override bundled)
-        if let Some(ref dir) = user_dir {
-            if dir.exists() {
-                match build_area_index(dir) {
-                    Ok(custom_index) => {
-                        tracing::debug!(count = custom_index.len(), "Built custom area index");
-                        index.extend(custom_index);
-                    }
-                    Err(e) => {
-                        tracing::warn!(error = %e, "Failed to build custom area index");
-                    }
+        if let Some(ref dir) = user_dir
+            && dir.exists()
+        {
+            match build_area_index(dir) {
+                Ok(custom_index) => {
+                    tracing::debug!(count = custom_index.len(), "Built custom area index");
+                    index.extend(custom_index);
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "Failed to build custom area index");
                 }
             }
         }
 
-        if index.is_empty() {
-            None
-        } else {
-            Some(index)
-        }
+        if index.is_empty() { None } else { Some(index) }
     };
 
     let timer = std::time::Instant::now();
@@ -651,9 +604,10 @@ fn main() {
             let mut output = output;
             output.elapsed_ms = timer.elapsed().as_millis();
 
-            // Output JSON to stdout for main process
+            // Output JSON to stdout for main process; a closed pipe means the
+            // app is gone and nobody is left to read it
             if let Ok(json) = serde_json::to_string(&output) {
-                println!("{}", json);
+                let _ = writeln!(std::io::stdout(), "{json}");
             }
         }
         Err(e) => {
@@ -661,6 +615,14 @@ fn main() {
             std::process::exit(1);
         }
     }
+}
+
+/// A log written to in the last few minutes may still be open in the game
+fn is_being_written(path: &Path) -> bool {
+    const RECENT: std::time::Duration = std::time::Duration::from_secs(300);
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .is_ok_and(|t| t.elapsed().is_ok_and(|age| age < RECENT))
 }
 
 fn parse_file(
@@ -699,7 +661,7 @@ fn parse_file(
     }
 
     // Parallel parse
-    let parser = LogParser::new(date_stamp);
+    let parser = LogParser::for_file(file_path, date_stamp);
     let events: Vec<CombatEvent> = line_ranges
         .par_iter()
         .enumerate()
@@ -709,11 +671,51 @@ fn parse_file(
         })
         .collect();
 
+    // A log resumed after a crash or disconnect has no entry lines: replay
+    // them from the previous log's history when it shows the same player
+    // in the same instance
+    let mut events = events;
+    let mut resumed_from = None;
+    if events
+        .first()
+        .is_some_and(|e| e.effect.type_id != baras_core::game_data::effect_type_id::AREAENTERED)
+        && let Some(mut resume) = baras_core::history::AreaResume::for_log(file_path)
+        && let Some(Ok(entry)) = events
+            .iter()
+            .take_while(|e| e.effect.type_id != baras_core::game_data::effect_type_id::AREAENTERED)
+            .find_map(|e| resume.entry_events(e))
+    {
+        let (line_number, timestamp) = (events[0].line_number, events[0].timestamp);
+        resumed_from = Some(resume.previous_log().to_owned());
+        events.splice(
+            0..0,
+            entry.map(|e| CombatEvent {
+                line_number,
+                timestamp,
+                ..e
+            }),
+        );
+    }
+
     let event_count = events.len();
+    let last_event_time = events.last().map(|e| e.timestamp);
 
     // Process events and write encounters (definitions loaded lazily on AreaEntered)
-    let (cache, incomplete_line) =
+    let (mut cache, mut incomplete_line) =
         process_and_write_encounters(events, output_dir, area_index, user_dir, summary_only)?;
+    cache.resumed_from = resumed_from;
+    // Summary-only (history scans) has no live parser to hand an open fight
+    // to: close it at the last event so a log cut off mid-fight (a quit
+    // warzone, a crash) still records it, as opening the log does. Not in a
+    // log the game may still be writing: its fight is still going, and the
+    // live session records it when it ends
+    if summary_only
+        && !is_being_written(file_path)
+        && let Some(at) = last_event_time
+        && cache.close_open_encounter(at).is_some()
+    {
+        incomplete_line = None;
+    }
 
     // If there's an incomplete encounter, set end_pos to the byte position of its first line
     // and line_count to match that line number for correct tailing
@@ -762,15 +764,21 @@ fn process_and_write_encounters(
 
     // Spawn background writer thread
     let (tx, rx) = mpsc::channel::<(RecordBatch, PathBuf)>();
+    // Encounter files are independent, so each one is encoded on the rayon
+    // pool (idle once parsing is done) instead of queueing behind one writer.
     let writer_thread = std::thread::spawn(move || {
-        for (batch, path) in rx {
-            let _ = FastEncounterWriter::write_batch_to_file(batch, path);
-        }
+        rayon::in_place_scope(|scope| {
+            for (batch, path) in rx {
+                scope.spawn(move |_| {
+                    let _ = FastEncounterWriter::write_batch_to_file(batch, path);
+                });
+            }
+        });
     });
 
     let mut cache = SessionCache::new();
     let mut processor = EventProcessor::new();
-    let mut timer_manager = TimerManager::new();
+    let mut timer_manager = TimerManager::new().without_game_time_interpolation();
     let mut writer = FastEncounterWriter::with_capacity(50_000);
     let mut current_encounter_idx: u32 = 0;
     let mut pending_write = false;
@@ -793,11 +801,7 @@ fn process_and_write_encounters(
                     tracing::info!(area_id, area_name = %entry.name, "Found matching area in index, loading definitions");
                     match load_bosses_with_custom(&entry.file_path, user_dir.as_deref()) {
                         Ok(bosses) => {
-                            tracing::info!(
-                                area_id,
-                                count = bosses.len(),
-                                "Loaded boss definitions for area"
-                            );
+                            tracing::info!(area_id, count = bosses.len(), "Loaded boss definitions for area");
                             needs_timer_snapshot = bosses.iter().any(|b| b.needs_timer_snapshot());
 
                             // Load only phase/counter-relevant timers into the TimerManager
@@ -830,8 +834,9 @@ fn process_and_write_encounters(
 
                             cache.load_boss_definitions(bosses, false);
                             // Region-based timer start, so timed runs are recorded in the history store
-                            let timer_start = load_area_config(&entry.file_path).ok().flatten().and_then(|a| a.timer_start);
-                            cache.set_timer_start(area_id, timer_start);
+                            let area = load_area_config(&entry.file_path).ok().flatten().unwrap_or_default();
+                            cache.set_timer_start(area_id, area.timer_start);
+                            cache.set_combat_end(area_id, area.combat_end);
                         }
                         Err(e) => {
                             tracing::warn!(area_id, error = %e, "Failed to load definitions for area");
@@ -926,17 +931,9 @@ fn process_and_write_encounters(
                         }
                         let slice = &new_signals[watermark..];
                         watermark = w;
-                        new_signals.extend(check_entity_phase_transitions(
-                            &mut cache,
-                            slice,
-                            event.timestamp,
-                        ));
+                        new_signals.extend(check_entity_phase_transitions(&mut cache, slice, event.timestamp));
                         let new_slice = &new_signals[watermark..];
-                        new_signals.extend(check_counter_signal_triggers(
-                            &mut cache,
-                            new_slice,
-                            event.timestamp,
-                        ));
+                        new_signals.extend(check_counter_signal_triggers(&mut cache, new_slice, event.timestamp));
                     }
                 }
 

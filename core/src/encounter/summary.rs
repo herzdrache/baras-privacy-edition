@@ -10,14 +10,14 @@ use serde::{Deserialize, Serialize};
 use super::CombatEncounter;
 use super::PhaseType;
 use super::PvpOutcome;
+use super::challenge_occurrence_summary::{ChallengeOccurrenceSummary, player_summaries, rate};
 use super::entity_info::PlayerInfo;
 use super::metrics::PlayerMetrics;
 use crate::combat_log::EntityType;
 use crate::context::resolve;
 use crate::debug_log;
 use crate::game_data::{
-    BossInfo, ContentType, Difficulty, PvpAreaKind, is_pvp_area, lookup_boss, pvp_area_kind,
-    pvp_match_label,
+    BossInfo, ContentType, Difficulty, PvpAreaKind, is_pvp_area, lookup_boss, pvp_area_kind, pvp_match_label,
 };
 use crate::state::info::AreaInfo;
 
@@ -37,6 +37,11 @@ pub struct ChallengeSummary {
     /// Bar color [r, g, b, a] (None = use overlay default)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<[u8; 4]>,
+    /// One entry per window, for per-occurrence challenges
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub occurrences: Vec<ChallengeOccurrenceSummary>,
+    #[serde(default = "crate::serde_defaults::default_true")]
+    pub personal_best: bool,
 }
 
 /// Per-player contribution to a challenge
@@ -50,7 +55,7 @@ pub struct ChallengePlayerSummary {
 }
 
 /// Summary of a completed encounter with computed metrics
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct EncounterSummary {
     pub encounter_id: u64,
     pub display_name: String,
@@ -70,6 +75,9 @@ pub struct EncounterSummary {
     /// Arena round that ended its best-of-3 match
     #[serde(default)]
     pub pvp_match_end: bool,
+    /// Local player's scoreboard counters (PvP only)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pvp_score: Option<super::PvpScore>,
     /// Local player's damage taken per source (rate = encounter-wide DTPS here)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub incoming_damage: Vec<super::metrics::IncomingDamageRow>,
@@ -85,6 +93,10 @@ pub struct EncounterSummary {
     pub player_metrics: Vec<PlayerMetrics>,
     /// True if this encounter starts a new phase (area change)
     pub is_phase_start: bool,
+    /// ISO 8601 time the encounter's instance was first entered; None in the
+    /// open world. The section's time-in-instance counts from it.
+    #[serde(default)]
+    pub instance_entered: Option<String>,
     /// Names of NPC enemies in the encounter
     pub npc_names: Vec<String>,
 
@@ -105,6 +117,14 @@ pub struct EncounterSummary {
     /// Link to the uploaded encounter on Parsely (set after successful upload)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parsely_link: Option<String>,
+    /// Percentile table path on Parsely, `{boss}/{mode}/{size}`; None when the
+    /// boss or difficulty isn't rated
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parsely_rating: Option<String>,
+
+    /// Max HP of the training dummy parsed on (dummy parses only)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dummy_hp: Option<i64>,
 
     // ─── Pull Progress (History tab) ─────────────────────────────────────────
     /// Boss HP / phase progress; None for PvP, dummies and unknown bosses
@@ -190,65 +210,62 @@ impl EncounterHistory {
         }
         changed
     }
-    
+
     /// Restore the generation counter without resetting pull counts.
     /// Used when importing encounter history from subprocess - the pull counts
     /// are already reflected in the imported encounter names.
     pub fn restore_generation(&mut self, generation: u64) {
         self.current_generation = Some(generation);
     }
-    
+
     /// Rebuild pull counts from imported encounter summaries.
     /// This extracts the counts from encounter names like "Boss - 3" or "Raid Trash 5".
     /// Call this after importing encounters to ensure live encounters continue with correct numbering.
-    /// 
+    ///
     /// Only counts encounters from the CURRENT phase (after the last is_phase_start).
     /// When you enter a new area, pull counts reset, so we shouldn't carry over counts from previous areas.
     pub fn rebuild_pull_counts(&mut self) {
         self.trash_pull_count = 0;
         self.boss_pull_counts.clear();
-        
+
         // Find the index of the last phase start (area change)
-        let last_phase_start_idx = self.summaries.iter()
+        let last_phase_start_idx = self
+            .summaries
+            .iter()
             .enumerate()
             .rev()
             .find(|(_, s)| s.is_phase_start)
             .map(|(idx, _)| idx);
-        
+
         // Only count encounters from the current phase onwards
         let encounters_to_count = if let Some(start_idx) = last_phase_start_idx {
             &self.summaries[start_idx..]
         } else {
             &self.summaries[..]
         };
-        
+
         for summary in encounters_to_count {
             if let Some(ref boss_name) = summary.boss_name {
                 // Extract count from "Boss Name - N" format
-                if let Some(count_str) = summary.display_name.rsplit(" - ").next() {
-                    if let Ok(count) = count_str.parse::<u32>() {
-                        let current = self.boss_pull_counts.get(boss_name).copied().unwrap_or(0);
-                        self.boss_pull_counts.insert(boss_name.clone(), current.max(count));
-                    }
+                if let Some(count_str) = summary.display_name.rsplit(" - ").next()
+                    && let Ok(count) = count_str.parse::<u32>()
+                {
+                    let current = self.boss_pull_counts.get(boss_name).copied().unwrap_or(0);
+                    self.boss_pull_counts.insert(boss_name.clone(), current.max(count));
                 }
             } else {
                 // Trash encounter - extract count from "Type N" format
-                if let Some(count_str) = summary.display_name.rsplit(' ').next() {
-                    if let Ok(count) = count_str.parse::<u32>() {
-                        self.trash_pull_count = self.trash_pull_count.max(count);
-                    }
+                if let Some(count_str) = summary.display_name.rsplit(' ').next()
+                    && let Ok(count) = count_str.parse::<u32>()
+                {
+                    self.trash_pull_count = self.trash_pull_count.max(count);
                 }
             }
         }
     }
 
     /// Generate a human-readable name for an encounter based on its type and boss
-    pub fn generate_name(
-        &mut self,
-        encounter_type: PhaseType,
-        boss_name: Option<&str>,
-        area_id: i64,
-    ) -> String {
+    pub fn generate_name(&mut self, encounter_type: PhaseType, boss_name: Option<&str>, area_id: i64) -> String {
         match (encounter_type, boss_name) {
             // Boss encounter: "Brontes - 7"
             (_, Some(name)) => {
@@ -343,10 +360,22 @@ pub fn classify_encounter(
     (phase, boss_info)
 }
 
-/// Determine if an encounter was successful (not a wipe)
-/// Returns false (wipe) if all players died or kill targets are still alive
-/// For victory-trigger encounters, success requires the trigger to have fired
-/// (but only if the victory trigger applies to the current difficulty)
+/// Training dummy NPCs seen in the encounter
+fn training_dummies(encounter: &CombatEncounter) -> impl Iterator<Item = &super::entity_info::NpcInfo> {
+    encounter
+        .npcs
+        .values()
+        .filter(|npc| lookup_boss(npc.class_id).is_some_and(|b| b.content_type == ContentType::TrainingDummy))
+}
+
+/// Parsely percentile table of operations training dummy parses
+pub const DUMMY_RATING_PATH: &str = "operations-dummy";
+
+/// Determine if an encounter was successful (not a wipe). Called once the
+/// encounter has ended. Returns false (wipe) if all players died or kill
+/// targets are still alive. A boss with a victory trigger succeeds only if it
+/// fired, counting a `combat_end` branch whose conditions hold now (but only if
+/// the victory trigger applies to the current difficulty).
 pub fn determine_success(encounter: &CombatEncounter) -> bool {
     // Arena rounds are decided by faction deaths: only a friendly-team wipe
     // is a failure; a win or an undetermined round both count as success.
@@ -358,7 +387,7 @@ pub fn determine_success(encounter: &CombatEncounter) -> bool {
     // Only check the specific boss being fought, not all bosses in the area
     if let Some(idx) = encounter.active_boss_idx() {
         let def = &encounter.boss_definitions()[idx];
-        if def.has_victory_trigger {
+        if def.victory_trigger.is_some() {
             // Check if victory trigger applies to current difficulty
             // If victory_trigger_difficulties is empty, it applies to all
             // If specified, only require the trigger on matching difficulties
@@ -379,12 +408,20 @@ pub fn determine_success(encounter: &CombatEncounter) -> bool {
             if trigger_applies {
                 // Hard requirement: victory trigger must have fired for success
                 // If the trigger never fired, it's always a wipe
-                return encounter.victory_triggered;
+                return encounter.victory_reached();
             }
             // Victory trigger doesn't apply to this difficulty, fall through to normal logic
         }
     }
-    
+
+    // A training dummy parse is a kill only once a dummy is down: leaving
+    // combat early (or dying to reset it) is an abandoned parse. The death
+    // line is logged after ExitCombat, so the dummy's HP decides it too.
+    let mut dummies = training_dummies(encounter).peekable();
+    if dummies.peek().is_some() {
+        return !encounter.all_players_dead && dummies.any(|npc| npc.is_dead || npc.current_hp <= 0);
+    }
+
     // Standard encounters: use is_likely_wipe()
     !encounter.is_likely_wipe()
 }
@@ -396,6 +433,10 @@ pub fn create_encounter_summary(
     history: &mut EncounterHistory,
     player_disciplines: &HashMap<i64, PlayerInfo>,
     local_player_id: i64,
+    // The encounter is the first in a different server instance of its area
+    // (a reset), per the NPC ids of its visit
+    new_instance: bool,
+    instance_entered: Option<&str>,
 ) -> Option<EncounterSummary> {
     // Skip encounters that never started combat
     #[allow(clippy::question_mark)]
@@ -409,14 +450,8 @@ pub fn create_encounter_summary(
         .players
         .values()
         .map(|p| {
-            let in_combat =
-                combat_start.is_none_or(|start| p.last_seen_at.is_some_and(|seen| seen >= start));
-            format!(
-                "{}:dead={},in_combat={}",
-                resolve(p.name),
-                p.is_dead,
-                in_combat
-            )
+            let in_combat = combat_start.is_none_or(|start| p.last_seen_at.is_some_and(|seen| seen >= start));
+            format!("{}:dead={},in_combat={}", resolve(p.name), p.is_dead, in_combat)
         })
         .collect();
     debug_log!(
@@ -437,33 +472,41 @@ pub fn create_encounter_summary(
     // right one even if the player exited to a different area.
     let area_entered_line = encounter.area_entered_line.or(area.entered_at_line);
 
-    // Check if this is a new phase (area change)
+    // Check if this is a new phase (area change, or a new instance of the area)
     // Compare encounter's area_name with the last summary's area_name
-    // This prevents creating new sections when player temporarily leaves and returns to same area
+    // This prevents creating new sections when player temporarily leaves and returns to same area;
+    // `new_instance` splits where the return landed in a reset instance
     // PvP is the exception: every zone-in is a separate match, so back-to-back
     // queues into the same map (same area_name, different AreaEntered line)
     // start a new section with fresh match/round numbering.
-    let is_phase_start = history.summaries().last()
+    let is_phase_start = history
+        .summaries()
+        .last()
         .map(|last| {
             last.area_name != encounter_area_name
-                || (is_pvp_area(area_id_for_classification)
-                    && last.area_entered_line != area_entered_line)
+                || new_instance
+                || (is_pvp_area(area_id_for_classification) && last.area_entered_line != area_entered_line)
         })
-        .unwrap_or(true);  // First encounter is always a phase start
-    
+        .unwrap_or(true); // First encounter is always a phase start
+
     // Reset pull counts on phase change (area transition)
     // This ensures encounter numbering restarts from 1 in each new area
     if is_phase_start {
         history.boss_pull_counts.clear();
         history.trash_pull_count = 0;
     }
-    
+
     // Classify using encounter's area info
-    let (encounter_type, boss_info) = classify_encounter(
-        encounter,
-        area_id_for_classification,
-        difficulty_id_for_classification,
-    );
+    let (encounter_type, boss_info) =
+        classify_encounter(encounter, area_id_for_classification, difficulty_id_for_classification);
+
+    let parsely_rating = encounter
+        .active_boss_definition()
+        .and_then(|def| def.parsely_slug.as_deref())
+        .zip(Difficulty::from_difficulty_id(difficulty_id_for_classification))
+        .map(|(slug, d)| d.parsely_rating_path(slug))
+        // Dummy parses share one table whatever area the dummy stands in
+        .or_else(|| (encounter_type == PhaseType::DummyParse).then(|| DUMMY_RATING_PATH.to_string()));
 
     // Get boss name: prefer active definition, fall back to detected boss NPC
     // This allows non-boss trigger entities to classify the encounter
@@ -479,11 +522,7 @@ pub fn create_encounter_summary(
             }
         });
 
-    let display_name = history.generate_name(
-        encounter_type,
-        boss_name.as_deref(),
-        area_id_for_classification,
-    );
+    let display_name = history.generate_name(encounter_type, boss_name.as_deref(), area_id_for_classification);
 
     // Calculate metrics and filter to players seen during actual combat
     let combat_start = encounter.enter_combat_time;
@@ -498,18 +537,17 @@ pub fn create_encounter_summary(
                 return false;
             }
             // Filter out players not seen during combat (e.g., character switches)
-            encounter.players.get(&m.entity_id).is_some_and(|p| {
-                combat_start.is_none_or(|start| p.last_seen_at.is_some_and(|seen| seen >= start))
-            })
+            encounter
+                .players
+                .get(&m.entity_id)
+                .is_some_and(|p| combat_start.is_none_or(|start| p.last_seen_at.is_some_and(|seen| seen >= start)))
         })
         .map(|m| {
             let mut pm = m.to_player_metrics();
             // Faction relative to the local player (drives the friendly/enemy
             // overlay split when this summary hydrates CombatData)
             if is_pvp {
-                pm.pvp_faction = encounter
-                    .pvp_factions
-                    .faction_of(pm.entity_id, local_player_id);
+                pm.pvp_faction = encounter.pvp_factions.faction_of(pm.entity_id, local_player_id);
             }
             pm
         })
@@ -533,17 +571,16 @@ pub fn create_encounter_summary(
             })
         })
         .collect();
-    incoming_damage.sort_by(|a, b| b.total.cmp(&a.total));
+    incoming_damage.sort_by_key(|x| std::cmp::Reverse(x.total));
 
     // Use encounter's stored difficulty (falls back to cache if not set)
-    let difficulty = encounter.difficulty_name.clone()
-        .or_else(|| {
-            if area.difficulty_name.is_empty() {
-                None
-            } else {
-                Some(area.difficulty_name.clone())
-            }
-        });
+    let difficulty = encounter.difficulty_name.clone().or_else(|| {
+        if area.difficulty_name.is_empty() {
+            None
+        } else {
+            Some(area.difficulty_name.clone())
+        }
+    });
 
     // Collect NPC names with counts (show count only if > 1)
     // Filter out companions - they're friendly NPCs, not enemies
@@ -574,50 +611,30 @@ pub fn create_encounter_summary(
         .filter(|val| val.event_count > 0)
         .map(|val| {
             let challenge_duration = val.duration_secs.max(1.0);
-            let mut by_player: Vec<ChallengePlayerSummary> = val
-                .by_player
-                .iter()
-                .map(|(&entity_id, &value)| {
-                    let name = encounter
-                        .players
-                        .get(&entity_id)
-                        .map(|p| resolve(p.name).to_string())
-                        .unwrap_or_else(|| format!("Player {}", entity_id));
-                    let percent = if val.value > 0 {
-                        (value as f32 / val.value as f32) * 100.0
-                    } else {
-                        0.0
-                    };
-                    ChallengePlayerSummary {
-                        entity_id,
-                        name,
-                        value,
-                        percent,
-                        per_second: if value > 0 {
-                            Some(value as f32 / challenge_duration)
-                        } else {
-                            None
-                        },
-                    }
-                })
-                .collect();
-            by_player.sort_by(|a, b| b.value.cmp(&a.value));
-
+            let name_of = |entity_id: i64| {
+                encounter
+                    .players
+                    .get(&entity_id)
+                    .map(|p| resolve(p.name).to_string())
+                    .unwrap_or_else(|| format!("Player {}", entity_id))
+            };
+            let def = challenge_defs.iter().find(|d| d.id == val.id);
             ChallengeSummary {
                 name: val.name,
-                metric: challenge_defs.iter()
-                    .find(|d| d.id == val.id)
+                metric: def
                     .map(|d| format!("{:?}", d.metric))
                     .unwrap_or_else(|| format!("{:?}", val.columns)),
+                personal_best: def.is_none_or(|d| d.personal_best),
                 total_value: val.value,
                 event_count: val.event_count,
                 duration_secs: challenge_duration,
-                per_second: if val.value > 0 {
-                    Some(val.value as f32 / challenge_duration)
-                } else {
-                    None
-                },
-                by_player,
+                per_second: rate(val.value, challenge_duration),
+                by_player: player_summaries(&val.by_player, val.value, challenge_duration, name_of),
+                occurrences: val
+                    .occurrences
+                    .iter()
+                    .map(|o| ChallengeOccurrenceSummary::new(o, name_of))
+                    .collect(),
                 columns: format!("{:?}", val.columns),
                 color: val.color,
             }
@@ -680,9 +697,9 @@ pub fn create_encounter_summary(
     let partial = encounter.exit_combat_time.is_none();
     // A boss back at full HP after being damaged is a reset even without the
     // single-instance detection firing.
-    let hp_reset = progress.as_ref().is_some_and(|p| {
-        !p.bosses.is_empty() && p.bosses.iter().all(|b| b.last_pct >= 99.9 && b.lowest_pct < 99.0)
-    });
+    let hp_reset = progress
+        .as_ref()
+        .is_some_and(|p| !p.bosses.is_empty() && p.bosses.iter().all(|b| b.last_pct >= 99.9 && b.lowest_pct < 99.0));
     // Wipe wins over reset: the boss resets to full HP after a wipe, and that
     // last sample must not relabel the pull.
     let end_reason = if success {
@@ -714,6 +731,7 @@ pub fn create_encounter_summary(
             .then(|| encounter.arena_outcome.unwrap_or(PvpOutcome::Unknown)),
         is_warzone: pvp_area_kind(area_id_for_classification) == Some(PvpAreaKind::Warzone),
         pvp_match_end: encounter.pvp_match_end,
+        pvp_score: encounter.is_pvp().then(|| encounter.pvp_score.counters()),
         incoming_damage,
         area_name: encounter_area_name,
         area_id: area_id_for_classification,
@@ -723,6 +741,7 @@ pub fn create_encounter_summary(
         raid_size: player_metrics.len() as u8,
         player_metrics,
         is_phase_start,
+        instance_entered: instance_entered.map(str::to_string),
         npc_names,
         challenges,
         // Line number tracking for per-encounter Parsely uploads
@@ -731,6 +750,8 @@ pub fn create_encounter_summary(
         event_end_line: encounter.last_event_line,
         // Parsely link (set after successful upload)
         parsely_link: None,
+        parsely_rating,
+        dummy_hp: training_dummies(encounter).map(|npc| npc.max_hp as i64).max(),
         progress,
         deaths,
         end_reason,

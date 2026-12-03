@@ -17,15 +17,6 @@ pub(crate) fn get_trigger_filters(trigger: &Trigger) -> (EntityFilter, EntityFil
     }
 }
 
-/// Get the "when" label for effect-based triggers
-pub(crate) fn get_effect_when_label(trigger: &Trigger) -> &'static str {
-    match trigger {
-        Trigger::EffectApplied { .. } => "Effect Applied",
-        Trigger::EffectRemoved { .. } => "Effect Removed",
-        _ => "Effect Applied",
-    }
-}
-
 /// Icon the overlay shows: the explicit icon, else the trigger's first effect/ability id
 pub(crate) fn effect_icon_id(icon: Option<u64>, trigger: &Trigger) -> Option<u64> {
     icon.or_else(|| {
@@ -47,9 +38,7 @@ pub(crate) fn effect_icon_id(icon: Option<u64>, trigger: &Trigger) -> Option<u64
 /// Get the effects from an effect-based trigger (returns is_effect_trigger, effects)
 pub(crate) fn get_trigger_effects(trigger: &Trigger) -> (bool, Vec<EffectSelector>) {
     match trigger {
-        Trigger::EffectApplied { effects, .. } | Trigger::EffectRemoved { effects, .. } => {
-            (true, effects.clone())
-        }
+        Trigger::EffectApplied { effects, .. } | Trigger::EffectRemoved { effects, .. } => (true, effects.clone()),
         _ => (false, vec![]),
     }
 }
@@ -67,32 +56,29 @@ pub(crate) fn get_trigger_abilities(trigger: &Trigger) -> Vec<AbilitySelector> {
 /// Set the source filter on a trigger
 pub(crate) fn set_trigger_source(trigger: Trigger, source: EntityFilter) -> Trigger {
     match trigger {
-        Trigger::EffectApplied {
-            effects, target, ..
-        } => Trigger::EffectApplied {
+        Trigger::EffectApplied { effects, target, .. } => Trigger::EffectApplied {
             effects,
             source,
             target,
             position: vec![],
         },
-        Trigger::EffectRemoved {
-            effects, target, ..
-        } => Trigger::EffectRemoved {
+        Trigger::EffectRemoved { effects, target, .. } => Trigger::EffectRemoved {
             effects,
             source,
             target,
             position: vec![],
         },
-        Trigger::AbilityCast {
-            abilities, target, ..
-        } => Trigger::AbilityCast {
+        Trigger::AbilityCast { abilities, target, .. } => Trigger::AbilityCast {
             abilities,
             source,
             target,
             position: vec![],
         },
         Trigger::DamageTaken {
-            abilities, target, mitigation, ..
+            abilities,
+            target,
+            mitigation,
+            ..
         } => Trigger::DamageTaken {
             abilities,
             source,
@@ -100,9 +86,7 @@ pub(crate) fn set_trigger_source(trigger: Trigger, source: EntityFilter) -> Trig
             mitigation,
             position: vec![],
         },
-        Trigger::HealingTaken {
-            abilities, target, ..
-        } => Trigger::HealingTaken {
+        Trigger::HealingTaken { abilities, target, .. } => Trigger::HealingTaken {
             abilities,
             source,
             target,
@@ -115,32 +99,29 @@ pub(crate) fn set_trigger_source(trigger: Trigger, source: EntityFilter) -> Trig
 /// Set the target filter on a trigger
 pub(crate) fn set_trigger_target(trigger: Trigger, target: EntityFilter) -> Trigger {
     match trigger {
-        Trigger::EffectApplied {
-            effects, source, ..
-        } => Trigger::EffectApplied {
+        Trigger::EffectApplied { effects, source, .. } => Trigger::EffectApplied {
             effects,
             source,
             target,
             position: vec![],
         },
-        Trigger::EffectRemoved {
-            effects, source, ..
-        } => Trigger::EffectRemoved {
+        Trigger::EffectRemoved { effects, source, .. } => Trigger::EffectRemoved {
             effects,
             source,
             target,
             position: vec![],
         },
-        Trigger::AbilityCast {
-            abilities, source, ..
-        } => Trigger::AbilityCast {
+        Trigger::AbilityCast { abilities, source, .. } => Trigger::AbilityCast {
             abilities,
             source,
             target,
             position: vec![],
         },
         Trigger::DamageTaken {
-            abilities, source, mitigation, ..
+            abilities,
+            source,
+            mitigation,
+            ..
         } => Trigger::DamageTaken {
             abilities,
             source,
@@ -148,9 +129,7 @@ pub(crate) fn set_trigger_target(trigger: Trigger, target: EntityFilter) -> Trig
             mitigation,
             position: vec![],
         },
-        Trigger::HealingTaken {
-            abilities, source, ..
-        } => Trigger::HealingTaken {
+        Trigger::HealingTaken { abilities, source, .. } => Trigger::HealingTaken {
             abilities,
             source,
             target,
@@ -188,7 +167,12 @@ pub(crate) fn set_trigger_abilities(trigger: Trigger, abilities: Vec<AbilitySele
             target,
             position: vec![],
         },
-        Trigger::DamageTaken { source, target, mitigation, .. } => Trigger::DamageTaken {
+        Trigger::DamageTaken {
+            source,
+            target,
+            mitigation,
+            ..
+        } => Trigger::DamageTaken {
             abilities,
             source,
             target,
@@ -212,14 +196,26 @@ pub(crate) fn TriggerAbilitiesEditor(
 ) -> Element {
     let mut new_input = use_signal(String::new);
 
-    let abilities_for_keydown = abilities.clone();
-    let abilities_for_click = abilities.clone();
+    let list = abilities.clone();
+    let mut add = move || {
+        let text = new_input.peek().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let selector = AbilitySelector::from_input(&text);
+        if !list.iter().any(|s| s.display() == selector.display()) {
+            let mut next = list.clone();
+            next.push(selector);
+            on_change.call(next);
+        }
+        new_input.set(String::new());
+    };
 
     rsx! {
-        div { class: "flex-col gap-xs items-start",
+        div { class: "chip-box wide",
 
             // Ability chips
-            div { class: "flex flex-wrap gap-xs",
+            div { class: "field-chips",
                 for (idx, sel) in abilities.iter().enumerate() {
                     {
                         let abilities_clone = abilities.clone();
@@ -228,6 +224,7 @@ pub(crate) fn TriggerAbilitiesEditor(
                             span { class: "chip",
                                 "{display}"
                                 button {
+                                    title: "Remove",
                                     class: "chip-remove",
                                     onclick: move |_| {
                                         let mut new_abs = abilities_clone.clone();
@@ -243,40 +240,23 @@ pub(crate) fn TriggerAbilitiesEditor(
             }
 
             // Add new ability
-            div { class: "flex gap-xs",
+            div { class: "field-stack-row",
                 input {
                     r#type: "text",
-                    class: "input-inline flex-fill",
                     placeholder: "Ability ID or Name (Enter)",
                     value: "{new_input}",
                     oninput: move |e| new_input.set(e.value()),
-                    onkeydown: move |e| {
-                        if e.key() == Key::Enter && !new_input().trim().is_empty() {
-                            let selector = AbilitySelector::from_input(&new_input());
-                            let mut new_abs = abilities_for_keydown.clone();
-                            if !new_abs.iter().any(|s| s.display() == selector.display()) {
-                                new_abs.push(selector);
-                                on_change.call(new_abs);
-                            }
-                            new_input.set(String::new());
-                        }
-                    }
-                }
-                button {
-                    class: "btn btn-sm",
-                    onclick: move |_| {
-                        if !new_input().trim().is_empty() {
-                            let selector = AbilitySelector::from_input(&new_input());
-                            let mut new_abs = abilities_for_click.clone();
-                            if !new_abs.iter().any(|s| s.display() == selector.display()) {
-                                new_abs.push(selector);
-                                on_change.call(new_abs);
-                            }
-                            new_input.set(String::new());
-                        }
+                    onkeydown: {
+                        let mut add = add.clone();
+                        move |e| if e.key() == Key::Enter { add() }
                     },
-                    "Add"
+                    // A typed value counts without Enter: Save would otherwise drop it
+                    onblur: {
+                        let mut add = add.clone();
+                        move |_| add()
+                    },
                 }
+                button { class: "btn btn-sm", onclick: move |_| add(), "Add" }
             }
         }
     }
@@ -315,11 +295,23 @@ pub(crate) fn RefreshAbilitiesEditor(
 ) -> Element {
     let mut new_input = use_signal(String::new);
 
-    let abilities_for_keydown = abilities.clone();
-    let abilities_for_click = abilities.clone();
+    let list = abilities.clone();
+    let mut add = move || {
+        let text = new_input.peek().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let selector = AbilitySelector::from_input(&text);
+        if !list.iter().any(|r| r.ability().display() == selector.display()) {
+            let mut next = list.clone();
+            next.push(RefreshAbility::Simple(selector));
+            on_change.call(next);
+        }
+        new_input.set(String::new());
+    };
 
     rsx! {
-        div { class: "flex-col gap-xs items-start",
+        div { class: "chip-box wide",
             // One row per refresh ability
             for (idx, ra) in abilities.iter().enumerate() {
                 {
@@ -334,10 +326,11 @@ pub(crate) fn RefreshAbilitiesEditor(
                     let abilities_ir = abilities.clone();
                     let abilities_fd = abilities.clone();
                     rsx! {
-                        div { class: "flex gap-xs items-center flex-wrap",
+                        div { class: "chip-box-row",
                             span { class: "chip",
                                 "{display}"
                                 button {
+                                    title: "Remove",
                                     class: "chip-remove",
                                     onclick: move |_| {
                                         let mut next = abilities_rm.clone();
@@ -461,40 +454,23 @@ pub(crate) fn RefreshAbilitiesEditor(
             }
 
             // Add new ability (defaults to On Cast, any stacks)
-            div { class: "flex gap-xs",
+            div { class: "field-stack-row",
                 input {
                     r#type: "text",
-                    class: "input-inline flex-fill",
                     placeholder: "Ability ID or Name (Enter)",
                     value: "{new_input}",
                     oninput: move |e| new_input.set(e.value()),
-                    onkeydown: move |e| {
-                        if e.key() == Key::Enter && !new_input().trim().is_empty() {
-                            let selector = AbilitySelector::from_input(&new_input());
-                            let mut next = abilities_for_keydown.clone();
-                            if !next.iter().any(|r| r.ability().display() == selector.display()) {
-                                next.push(RefreshAbility::Simple(selector));
-                                on_change.call(next);
-                            }
-                            new_input.set(String::new());
-                        }
-                    }
-                }
-                button {
-                    class: "btn btn-sm",
-                    onclick: move |_| {
-                        if !new_input().trim().is_empty() {
-                            let selector = AbilitySelector::from_input(&new_input());
-                            let mut next = abilities_for_click.clone();
-                            if !next.iter().any(|r| r.ability().display() == selector.display()) {
-                                next.push(RefreshAbility::Simple(selector));
-                                on_change.call(next);
-                            }
-                            new_input.set(String::new());
-                        }
+                    onkeydown: {
+                        let mut add = add.clone();
+                        move |e| if e.key() == Key::Enter { add() }
                     },
-                    "Add"
+                    // A typed value counts without Enter: Save would otherwise drop it
+                    onblur: {
+                        let mut add = add.clone();
+                        move |_| add()
+                    },
                 }
+                button { class: "btn btn-sm", onclick: move |_| add(), "Add" }
             }
         }
     }

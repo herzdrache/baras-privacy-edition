@@ -2,7 +2,6 @@
 //!
 //! This provides overlay windows on Wayland compositors that support
 //! the wlr-layer-shell protocol (wlroots-based compositors like Hyprland, Sway, etc.)
-//! Not GNOME though why are you trying to game on GNOME?
 #![allow(clippy::too_many_arguments)]
 
 use std::os::fd::AsFd;
@@ -21,6 +20,10 @@ use wayland_client::protocol::wl_shm::{Format, WlShm};
 use wayland_client::protocol::wl_shm_pool::WlShmPool;
 use wayland_client::protocol::wl_surface::{self, WlSurface};
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle};
+use wayland_protocols::wp::cursor_shape::v1::client::{
+    wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
+    wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
+};
 use wayland_protocols::wp::relative_pointer::zv1::client::{
     zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
     zwp_relative_pointer_v1::{self, ZwpRelativePointerV1},
@@ -34,7 +37,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_surface_v1::{self, Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1},
 };
 
-use super::{MAX_OVERLAY_HEIGHT, MAX_OVERLAY_WIDTH, MIN_OVERLAY_SIZE, RESIZE_CORNER_SIZE};
+use super::{MAX_OVERLAY_HEIGHT, MAX_OVERLAY_WIDTH, MIN_OVERLAY_SIZE, ResizeCursor, ResizeEdges, region_contains};
 use super::{MonitorInfo, OverlayConfig, OverlayPlatform, PlatformError};
 // ─────────────────────────────────────────────────────────────────────────────
 // Standalone Monitor Enumeration
@@ -108,10 +111,7 @@ impl Dispatch<WlOutput, u32> for MonitorEnumState {
                 info.model = model;
             }
             wl_output::Event::Mode {
-                flags,
-                width,
-                height,
-                ..
+                flags, width, height, ..
             } => {
                 // Only use the current mode (physical pixels)
                 if let wayland_client::WEnum::Value(mode_flags) = flags
@@ -182,12 +182,11 @@ impl Dispatch<ZxdgOutputV1, u32> for MonitorEnumState {
                 info.xdg_logical_width = width;
                 info.xdg_logical_height = height;
             }
-            zxdg_output_v1::Event::Name { name: output_name } => {
+            zxdg_output_v1::Event::Name { name: output_name }
                 // xdg-output name is more reliable than wl_output name
-                if !output_name.is_empty() {
+                if !output_name.is_empty() => {
                     info.connector_name = output_name;
                 }
-            }
             zxdg_output_v1::Event::Description { description } => {
                 // Human-readable description with EDID info (e.g., "LG ULTRAWIDE (HDMI-A-1)")
                 info.description = description;
@@ -199,6 +198,27 @@ impl Dispatch<ZxdgOutputV1, u32> for MonitorEnumState {
             _ => {}
         }
     }
+}
+
+pub(super) fn has_layer_shell() -> bool {
+    let connection = match Connection::connect_to_env() {
+        Ok(connection) => connection,
+        Err(error) => {
+            tracing::warn!(%error, "layer-shell probe could not connect to the compositor");
+            return false;
+        }
+    };
+    let (globals, _queue) = match wayland_client::globals::registry_queue_init::<WaylandState>(&connection) {
+        Ok(registry) => registry,
+        Err(error) => {
+            tracing::warn!(%error, "layer-shell probe could not read the compositor's globals");
+            return false;
+        }
+    };
+    let name = <ZwlrLayerShellV1 as wayland_client::Proxy>::interface().name;
+    globals
+        .contents()
+        .with_list(|list| list.iter().any(|global| global.interface == name))
 }
 
 /// Get all connected monitors without requiring an existing overlay window.
@@ -249,9 +269,7 @@ pub fn get_all_monitors() -> Vec<MonitorInfo> {
     state
         .outputs
         .into_iter()
-        .filter(|(_, info)| {
-            info.is_ready() && info.logical_width() > 0 && info.logical_height() > 0
-        })
+        .filter(|(_, info)| info.is_ready() && info.logical_width() > 0 && info.logical_height() > 0)
         .enumerate()
         .map(|(idx, (_, info))| {
             let id = info.id();
@@ -330,9 +348,7 @@ impl OutputInfo {
     /// untouched to preserve persisted overlay positions.
     fn id(&self) -> String {
         if !self.description.is_empty() {
-            if !self.connector_name.is_empty()
-                && !self.description.contains(&self.connector_name)
-            {
+            if !self.connector_name.is_empty() && !self.description.contains(&self.connector_name) {
                 format!("{} ({})", self.description, self.connector_name)
             } else {
                 self.description.clone()
@@ -387,6 +403,13 @@ struct WaylandState {
     pointer: Option<WlPointer>,
     relative_pointer_manager: Option<ZwpRelativePointerManagerV1>,
     relative_pointer: Option<ZwpRelativePointerV1>,
+    // Resize cursors (optional: without it the cursor just doesn't change)
+    cursor_shape_manager: Option<WpCursorShapeManagerV1>,
+    cursor_shape_device: Option<WpCursorShapeDeviceV1>,
+    /// Serial of the pointer's last enter, which set_shape must quote
+    enter_serial: u32,
+    /// Shape last set; None while the pointer is outside, so entering sets it
+    cursor: Option<ResizeCursor>,
 
     // xdg-output for accurate monitor positions
     xdg_output_manager: Option<ZxdgOutputManagerV1>,
@@ -407,7 +430,8 @@ struct WaylandState {
     pointer_y: f64,
     is_dragging: bool,
     is_resizing: bool,
-    in_resize_corner: bool, // true when pointer is in resize corner (for visual feedback)
+    in_resize_corner: bool, // true when pointer is on a resize edge (for visual feedback)
+    resize_edges: ResizeEdges,
     window_x: i32,
     window_y: i32,
     // Drag tracking - uses relative pointer motion for smooth movement
@@ -423,23 +447,14 @@ struct WaylandState {
 
     // Mode tracking for optimization
     click_through: bool,
-    snap_to_grid: bool,
+    snap: super::snap::Snap,
     drag_enabled: bool,
     pending_click: Option<(f32, f32)>,
+    region_press_held: bool,
+    interactive_region: Option<(i32, i32, u32, u32)>,
 
     // Cross-monitor drag: pending rebind to a different output
     pending_output_rebind: Option<u32>, // Output name (global id) to rebind to
-}
-
-/// Resize corner detection
-struct ResizeCorner;
-
-impl ResizeCorner {
-    /// Check if position is in the bottom-right resize corner
-    fn is_in_corner(x: f64, y: f64, width: u32, height: u32) -> bool {
-        x > (width as f64 - RESIZE_CORNER_SIZE as f64)
-            && y > (height as f64 - RESIZE_CORNER_SIZE as f64)
-    }
 }
 
 struct ShmBuffer {
@@ -451,14 +466,58 @@ struct ShmBuffer {
 unsafe impl Send for ShmBuffer {}
 
 impl WaylandState {
-    fn new(
-        width: u32,
-        height: u32,
-        x: i32,
-        y: i32,
-        click_through: bool,
-        snap_to_grid: bool,
-    ) -> Self {
+    /// Pointer input for move mode, with relative motion and cursor shapes
+    /// when the compositor offers them
+    fn acquire_pointer(&mut self, qh: &QueueHandle<Self>) {
+        if self.pointer.is_some() {
+            return;
+        }
+        let Some(seat) = &self.seat else { return };
+        let pointer = seat.get_pointer(qh, ());
+        if let Some(rpm) = &self.relative_pointer_manager {
+            self.relative_pointer = Some(rpm.get_relative_pointer(&pointer, qh, ()));
+        }
+        if let Some(csm) = &self.cursor_shape_manager {
+            self.cursor_shape_device = Some(csm.get_pointer(&pointer, qh, ()));
+        }
+        self.pointer = Some(pointer);
+    }
+
+    /// Global top-left of the bound output; window_x/y are relative to it
+    fn output_origin(&self) -> (i32, i32) {
+        self.bound_output_bounds.map_or((0, 0), |(x, y, _, _)| (x, y))
+    }
+
+    /// The interactive region wins over the resize bands
+    fn edges_at(&self, x: f64, y: f64, width: u32, height: u32) -> ResizeEdges {
+        if region_contains(self.interactive_region, x, y) {
+            return ResizeEdges::default();
+        }
+        ResizeEdges::at(x, y, width, height)
+    }
+
+    /// The pointer is over `edges`: light the grip and match the cursor
+    fn hover(&mut self, edges: ResizeEdges) {
+        // Mid-resize the grabbed edges hold, wherever the pointer is
+        let edges = if self.is_resizing { self.resize_edges } else { edges };
+        self.in_resize_corner = edges.any();
+        let cursor = edges.cursor(self.drag_enabled);
+        if self.cursor == Some(cursor) {
+            return;
+        }
+        self.cursor = Some(cursor);
+        if let Some(device) = &self.cursor_shape_device {
+            let shape = match cursor {
+                ResizeCursor::Default => Shape::Default,
+                ResizeCursor::Horizontal => Shape::EwResize,
+                ResizeCursor::Vertical => Shape::NsResize,
+                ResizeCursor::Diagonal => Shape::NwseResize,
+            };
+            device.set_shape(self.enter_serial, shape);
+        }
+    }
+
+    fn new(width: u32, height: u32, x: i32, y: i32, click_through: bool, snap: super::snap::Snap) -> Self {
         let pixel_count = (width * height) as usize;
         Self {
             running: true,
@@ -475,6 +534,10 @@ impl WaylandState {
             pointer: None,
             relative_pointer_manager: None,
             relative_pointer: None,
+            cursor_shape_manager: None,
+            cursor_shape_device: None,
+            enter_serial: 0,
+            cursor: None,
             xdg_output_manager: None,
             xdg_outputs: Vec::new(),
             outputs: Vec::new(),
@@ -486,6 +549,7 @@ impl WaylandState {
             is_dragging: false,
             is_resizing: false,
             in_resize_corner: false,
+            resize_edges: ResizeEdges::default(),
             window_x: x,
             window_y: y,
             drag_start_window_x: x,
@@ -497,9 +561,11 @@ impl WaylandState {
             position_dirty: false,
             pending_resize: None,
             click_through,
-            snap_to_grid,
+            snap,
             drag_enabled: true,
             pending_click: None,
+            region_press_held: false,
+            interactive_region: None,
             pending_output_rebind: None,
         }
     }
@@ -587,8 +653,7 @@ impl WaylandState {
         let size = (stride * self.height) as usize;
 
         // Create anonymous shared memory
-        let fd = memfd_create(c"baras-overlay-buffer", MemfdFlags::CLOEXEC)
-            .expect("Failed to create memfd");
+        let fd = memfd_create(c"baras-overlay-buffer", MemfdFlags::CLOEXEC).expect("Failed to create memfd");
 
         rustix::fs::ftruncate(&fd, size as u64).expect("Failed to set memfd size");
 
@@ -790,12 +855,10 @@ impl WaylandOverlay {
 
 impl OverlayPlatform for WaylandOverlay {
     fn new(config: OverlayConfig) -> Result<Self, PlatformError> {
-        let connection = Connection::connect_to_env()
-            .map_err(|e| PlatformError::ConnectionFailed(e.to_string()))?;
+        let connection = Connection::connect_to_env().map_err(|e| PlatformError::ConnectionFailed(e.to_string()))?;
 
-        let (globals, mut event_queue) =
-            wayland_client::globals::registry_queue_init::<WaylandState>(&connection)
-                .map_err(|e| PlatformError::ConnectionFailed(e.to_string()))?;
+        let (globals, mut event_queue) = wayland_client::globals::registry_queue_init::<WaylandState>(&connection)
+            .map_err(|e| PlatformError::ConnectionFailed(e.to_string()))?;
 
         let qh = event_queue.handle();
         let mut state = WaylandState::new(
@@ -804,7 +867,7 @@ impl OverlayPlatform for WaylandOverlay {
             config.x,
             config.y,
             config.click_through,
-            config.snap_to_grid,
+            super::snap::Snap::new(&config.namespace, config.snap_to_grid),
         );
 
         // Bind globals
@@ -834,6 +897,9 @@ impl OverlayPlatform for WaylandOverlay {
         if let Ok(rpm) = globals.bind::<ZwpRelativePointerManagerV1, _, _>(&qh, 1..=1, ()) {
             state.relative_pointer_manager = Some(rpm);
         }
+        if let Ok(csm) = globals.bind::<WpCursorShapeManagerV1, _, _>(&qh, 1..=1, ()) {
+            state.cursor_shape_manager = Some(csm);
+        }
 
         // Bind xdg-output manager for accurate monitor positions (optional - graceful fallback)
         if let Ok(xom) = globals.bind::<ZxdgOutputManagerV1, _, _>(&qh, 1..=3, ()) {
@@ -844,10 +910,9 @@ impl OverlayPlatform for WaylandOverlay {
         // We store the global name as the output ID
         for global in globals.contents().clone_list() {
             if global.interface == "wl_output" {
-                let output: WlOutput =
-                    globals
-                        .registry()
-                        .bind(global.name, global.version.min(4), &qh, global.name);
+                let output: WlOutput = globals
+                    .registry()
+                    .bind(global.name, global.version.min(4), &qh, global.name);
                 let info = OutputInfo {
                     name: global.name,
                     ..Default::default()
@@ -895,54 +960,50 @@ impl OverlayPlatform for WaylandOverlay {
         // Output selection strategy:
         // 1. If monitor_id is set, bind to that specific output
         // 2. If monitor_id is None, let the compositor choose (active/focused output)
-        let (target_output, margin_x, margin_y, bound_output_bounds) = if let Some(ref target_id) =
-            config.target_monitor_id
-        {
-            // Find the specific output by ID
-            if let Some((output, info)) = state
-                .outputs
-                .iter()
-                .find(|(_, info)| info.is_ready() && info.id() == *target_id)
-            {
-                tracing::debug!(
-                    output = %info.id(),
-                    x = info.x,
-                    y = info.y,
-                    width = info.logical_width(),
-                    height = info.logical_height(),
-                    "Binding to saved output"
-                );
+        let (target_output, margin_x, margin_y, bound_output_bounds) =
+            if let Some(ref target_id) = config.target_monitor_id {
+                // Find the specific output by ID
+                if let Some((output, info)) = state
+                    .outputs
+                    .iter()
+                    .find(|(_, info)| info.is_ready() && info.id() == *target_id)
+                {
+                    tracing::debug!(
+                        output = %info.id(),
+                        x = info.x,
+                        y = info.y,
+                        width = info.logical_width(),
+                        height = info.logical_height(),
+                        "Binding to saved output"
+                    );
 
-                // Position is already relative to this monitor, just clamp it
-                let max_x = (info.logical_width() - config.width as i32).max(0);
-                let max_y = (info.logical_height() - config.height as i32).max(0);
-                let clamped_x = config.x.clamp(0, max_x);
-                let clamped_y = config.y.clamp(0, max_y);
-                tracing::debug!(
-                    input_x = config.x,
-                    input_y = config.y,
-                    clamped_x,
-                    clamped_y,
-                    "Position clamping"
-                );
+                    // Position is already relative to this monitor, just clamp it
+                    let max_x = (info.logical_width() - config.width as i32).max(0);
+                    let max_y = (info.logical_height() - config.height as i32).max(0);
+                    let clamped_x = config.x.clamp(0, max_x);
+                    let clamped_y = config.y.clamp(0, max_y);
+                    tracing::debug!(
+                        input_x = config.x,
+                        input_y = config.y,
+                        clamped_x,
+                        clamped_y,
+                        "Position clamping"
+                    );
 
-                let bounds = Some((info.x, info.y, info.logical_width(), info.logical_height()));
-                (Some(output.clone()), clamped_x, clamped_y, bounds)
+                    let bounds = Some((info.x, info.y, info.logical_width(), info.logical_height()));
+                    (Some(output.clone()), clamped_x, clamped_y, bounds)
+                } else {
+                    // Saved monitor not found, let compositor decide
+                    tracing::warn!(target_id, "Saved monitor not found, letting compositor choose");
+                    (None, config.x.max(0), config.y.max(0), None)
+                }
             } else {
-                // Saved monitor not found, let compositor decide
-                tracing::warn!(
-                    target_id,
-                    "Saved monitor not found, letting compositor choose"
-                );
+                // No saved monitor_id - let compositor choose (will be active/focused output)
+                // The wl_surface::Enter event will tell us which output we ended up on
+                tracing::debug!("No monitor_id, compositor chooses output");
+                tracing::debug!(x = config.x, y = config.y, "Using position as margins");
                 (None, config.x.max(0), config.y.max(0), None)
-            }
-        } else {
-            // No saved monitor_id - let compositor choose (will be active/focused output)
-            // The wl_surface::Enter event will tell us which output we ended up on
-            tracing::debug!("No monitor_id, compositor chooses output");
-            tracing::debug!(x = config.x, y = config.y, "Using position as margins");
-            (None, config.x.max(0), config.y.max(0), None)
-        };
+            };
         tracing::debug!(?bound_output_bounds, "Final output bounds");
 
         // Store bound output info for clamping
@@ -950,16 +1011,8 @@ impl OverlayPlatform for WaylandOverlay {
 
         // Only create pointer if interactive (not click-through)
         // This saves memory/CPU when overlay is locked
-        if !config.click_through
-            && let Some(seat) = &state.seat
-        {
-            let pointer = seat.get_pointer(&qh, ());
-            // Create relative pointer if manager is available
-            if let Some(rpm) = &state.relative_pointer_manager {
-                let rel_pointer = rpm.get_relative_pointer(&pointer, &qh, ());
-                state.relative_pointer = Some(rel_pointer);
-            }
-            state.pointer = Some(pointer);
+        if !config.click_through {
+            state.acquire_pointer(&qh);
         }
 
         // Create surface on the target output (or let compositor choose if None)
@@ -1133,6 +1186,10 @@ impl OverlayPlatform for WaylandOverlay {
             if let Some(rel_pointer) = self.state.relative_pointer.take() {
                 rel_pointer.destroy();
             }
+            if let Some(device) = self.state.cursor_shape_device.take() {
+                device.destroy();
+            }
+            self.state.cursor = None;
             if let Some(pointer) = self.state.pointer.take() {
                 pointer.release();
             }
@@ -1142,18 +1199,12 @@ impl OverlayPlatform for WaylandOverlay {
             self.state.in_resize_corner = false;
         } else {
             // Interactive mode: acquire pointer if we don't have one
-            if self.state.pointer.is_none()
-                && let Some(seat) = &self.state.seat
-            {
-                let pointer = seat.get_pointer(&self.qh, ());
-                // Create relative pointer if manager is available
-                if let Some(rpm) = &self.state.relative_pointer_manager {
-                    let rel_pointer = rpm.get_relative_pointer(&pointer, &self.qh, ());
-                    self.state.relative_pointer = Some(rel_pointer);
-                }
-                self.state.pointer = Some(pointer);
-            }
+            self.state.acquire_pointer(&self.qh);
         }
+    }
+
+    fn set_interactive_region(&mut self, region: Option<(i32, i32, u32, u32)>) {
+        self.state.interactive_region = region;
     }
 
     fn set_drag_enabled(&mut self, enabled: bool) {
@@ -1161,6 +1212,12 @@ impl OverlayPlatform for WaylandOverlay {
         if !enabled {
             // Cancel any in-progress drag
             self.state.is_dragging = false;
+        }
+        // Pointer already inside: swap the cursor for the new mode now
+        if self.state.cursor.is_some() {
+            let s = &self.state;
+            let edges = s.edges_at(s.pointer_x, s.pointer_y, s.width, s.height);
+            self.state.hover(edges);
         }
     }
 
@@ -1170,6 +1227,10 @@ impl OverlayPlatform for WaylandOverlay {
 
     fn take_pending_click(&mut self) -> Option<(f32, f32)> {
         self.state.pending_click.take()
+    }
+
+    fn is_region_press_held(&self) -> bool {
+        self.state.region_press_held
     }
 
     fn in_resize_corner(&self) -> bool {
@@ -1258,9 +1319,7 @@ impl OverlayPlatform for WaylandOverlay {
         self.state
             .outputs
             .iter()
-            .filter(|(_, info)| {
-                info.is_ready() && info.logical_width() > 0 && info.logical_height() > 0
-            })
+            .filter(|(_, info)| info.is_ready() && info.logical_width() > 0 && info.logical_height() > 0)
             .enumerate()
             .map(|(idx, (_, info))| {
                 let id = info.id();
@@ -1373,8 +1432,7 @@ impl Dispatch<WlSurface, ()> for WaylandState {
                     height = info.logical_height(),
                     "Surface entered output"
                 );
-                state.bound_output_bounds =
-                    Some((info.x, info.y, info.logical_width(), info.logical_height()));
+                state.bound_output_bounds = Some((info.x, info.y, info.logical_width(), info.logical_height()));
             }
         }
     }
@@ -1392,12 +1450,7 @@ impl Dispatch<WlOutput, u32> for WaylandState {
         _qh: &QueueHandle<Self>,
     ) {
         // Find the output info for this output by matching the proxy
-        let Some(info) = state
-            .outputs
-            .iter_mut()
-            .find(|(o, _)| o == proxy)
-            .map(|(_, i)| i)
-        else {
+        let Some(info) = state.outputs.iter_mut().find(|(o, _)| o == proxy).map(|(_, i)| i) else {
             return;
         };
 
@@ -1411,10 +1464,7 @@ impl Dispatch<WlOutput, u32> for WaylandState {
                 info.model = model;
             }
             wl_output::Event::Mode {
-                flags,
-                width,
-                height,
-                ..
+                flags, width, height, ..
             } => {
                 // Only use the current mode (physical pixels)
                 if let wayland_client::WEnum::Value(mode_flags) = flags
@@ -1474,11 +1524,7 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for WaylandState {
         _qh: &QueueHandle<Self>,
     ) {
         match event {
-            zwlr_layer_surface_v1::Event::Configure {
-                serial,
-                width,
-                height,
-            } => {
+            zwlr_layer_surface_v1::Event::Configure { serial, width, height } => {
                 proxy.ack_configure(serial);
 
                 if width > 0 && height > 0 {
@@ -1509,50 +1555,52 @@ impl Dispatch<WlPointer, ()> for WaylandState {
     ) {
         match event {
             wl_pointer::Event::Enter {
+                serial,
                 surface_x,
                 surface_y,
                 ..
             } => {
                 state.pointer_x = surface_x;
                 state.pointer_y = surface_y;
-                // Check if in resize corner for visual feedback
-                state.in_resize_corner =
-                    ResizeCorner::is_in_corner(surface_x, surface_y, state.width, state.height);
+                // A fresh enter has no cursor of ours yet: always set one
+                state.enter_serial = serial;
+                state.cursor = None;
+                state.hover(state.edges_at(surface_x, surface_y, state.width, state.height));
             }
             wl_pointer::Event::Motion {
-                surface_x,
-                surface_y,
-                ..
+                surface_x, surface_y, ..
             } => {
-                // Only update resize corner state when not actively resizing
-                // (during resize, keep it true so grip stays visible)
-                if !state.is_resizing {
-                    state.in_resize_corner =
-                        ResizeCorner::is_in_corner(surface_x, surface_y, state.width, state.height);
+                // Not mid-resize (keeps the grip lit) or mid-drag (a snapped
+                // window holds still while the pointer slides across its edge)
+                if !state.is_resizing && !state.is_dragging {
+                    state.hover(state.edges_at(surface_x, surface_y, state.width, state.height));
                 }
 
                 if state.is_resizing {
                     // Use incremental delta for resize (works fine since we're changing size, not position)
-                    let delta_x = surface_x - state.pointer_x;
-                    let delta_y = surface_y - state.pointer_y;
+                    let (delta_x, delta_y) = state
+                        .resize_edges
+                        .mask(surface_x - state.pointer_x, surface_y - state.pointer_y);
 
                     let new_width = state.pending_width as i32 + delta_x as i32;
                     let new_height = state.pending_height as i32 + delta_y as i32;
 
                     // Clamp to min/max size constraints
-                    let clamped_width =
-                        (new_width as u32).clamp(MIN_OVERLAY_SIZE, MAX_OVERLAY_WIDTH);
-                    let clamped_height =
-                        (new_height as u32).clamp(MIN_OVERLAY_SIZE, MAX_OVERLAY_HEIGHT);
+                    let clamped_width = (new_width as u32).clamp(MIN_OVERLAY_SIZE, MAX_OVERLAY_WIDTH);
+                    let clamped_height = (new_height as u32).clamp(MIN_OVERLAY_SIZE, MAX_OVERLAY_HEIGHT);
 
                     if new_width > 0 && new_height > 0 {
                         // Store unsnapped values for accurate delta accumulation
                         state.pending_width = clamped_width;
                         state.pending_height = clamped_height;
                         // Snap only the value applied to the window
-                        state.pending_resize = Some((
-                            super::snap_size_to_grid(clamped_width, state.snap_to_grid),
-                            super::snap_size_to_grid(clamped_height, state.snap_to_grid),
+                        state.pending_resize = Some(state.snap.size(
+                            state.window_x,
+                            state.window_y,
+                            clamped_width,
+                            clamped_height,
+                            state.resize_edges,
+                            state.output_origin(),
                         ));
                     }
 
@@ -1579,13 +1627,13 @@ impl Dispatch<WlPointer, ()> for WaylandState {
                             // Resize and drag are only available when drag_enabled (move mode)
                             // When drag_enabled=false (rearrange mode), all clicks go to the overlay
                             if state.drag_enabled {
-                                if ResizeCorner::is_in_corner(
-                                    state.pointer_x,
-                                    state.pointer_y,
-                                    state.width,
-                                    state.height,
-                                ) {
+                                let edges = state.edges_at(state.pointer_x, state.pointer_y, state.width, state.height);
+                                if region_contains(state.interactive_region, state.pointer_x, state.pointer_y) {
+                                    state.pending_click = Some((state.pointer_x as f32, state.pointer_y as f32));
+                                    state.region_press_held = true;
+                                } else if edges.any() {
                                     state.is_resizing = true;
+                                    state.resize_edges = edges;
                                     state.pending_width = state.width;
                                     state.pending_height = state.height;
                                 } else {
@@ -1598,27 +1646,29 @@ impl Dispatch<WlPointer, ()> for WaylandState {
                                 }
                             } else {
                                 // Drag disabled (rearrange mode) - report click to overlay
-                                state.pending_click =
-                                    Some((state.pointer_x as f32, state.pointer_y as f32));
+                                state.pending_click = Some((state.pointer_x as f32, state.pointer_y as f32));
                             }
                         }
                         WEnum::Value(wl_pointer::ButtonState::Released) => {
+                            state.region_press_held = false;
                             state.is_dragging = false;
                             state.is_resizing = false;
                             // Recalculate corner state based on current pointer position
                             // and the potentially new window dimensions
-                            state.in_resize_corner = ResizeCorner::is_in_corner(
+                            state.hover(state.edges_at(
                                 state.pointer_x,
                                 state.pointer_y,
                                 state.pending_width,
                                 state.pending_height,
-                            );
+                            ));
                         }
                         _ => {}
                     }
                 }
             }
             wl_pointer::Event::Leave { .. } => {
+                // The next enter sets the cursor again
+                state.cursor = None;
                 // Only reset corner state if not actively resizing
                 // (during resize, keep grip visible)
                 if !state.is_resizing {
@@ -1632,6 +1682,8 @@ impl Dispatch<WlPointer, ()> for WaylandState {
 }
 
 impl_empty_dispatch!(ZwpRelativePointerManagerV1, (), WaylandState);
+impl_empty_dispatch!(WpCursorShapeManagerV1, (), WaylandState);
+impl_empty_dispatch!(WpCursorShapeDeviceV1, (), WaylandState);
 
 impl Dispatch<ZwpRelativePointerV1, ()> for WaylandState {
     fn event(
@@ -1651,13 +1703,12 @@ impl Dispatch<ZwpRelativePointerV1, ()> for WaylandState {
                 state.drag_accum_y += dy;
 
                 // Calculate new window position (relative to current output)
-                let new_x = super::snap_to_grid(
+                let (new_x, new_y) = state.snap.position(
                     state.drag_start_window_x + state.drag_accum_x as i32,
-                    state.snap_to_grid,
-                );
-                let new_y = super::snap_to_grid(
                     state.drag_start_window_y + state.drag_accum_y as i32,
-                    state.snap_to_grid,
+                    state.width,
+                    state.height,
+                    state.output_origin(),
                 );
 
                 // Check if this position would cross into a different monitor
@@ -1689,12 +1740,7 @@ impl Dispatch<ZxdgOutputV1, u32> for WaylandState {
         _qh: &QueueHandle<Self>,
     ) {
         // Find the output info by global name
-        let Some(info) = state
-            .outputs
-            .iter_mut()
-            .find(|(_, o)| o.name == *name)
-            .map(|(_, i)| i)
-        else {
+        let Some(info) = state.outputs.iter_mut().find(|(_, o)| o.name == *name).map(|(_, i)| i) else {
             return;
         };
 
@@ -1707,12 +1753,11 @@ impl Dispatch<ZxdgOutputV1, u32> for WaylandState {
                 info.xdg_logical_width = width;
                 info.xdg_logical_height = height;
             }
-            zxdg_output_v1::Event::Name { name: output_name } => {
+            zxdg_output_v1::Event::Name { name: output_name }
                 // xdg-output name is more reliable than wl_output name
-                if !output_name.is_empty() {
+                if !output_name.is_empty() => {
                     info.connector_name = output_name;
                 }
-            }
             zxdg_output_v1::Event::Description { description } => {
                 // Human-readable description with EDID info (e.g., "LG ULTRAWIDE (HDMI-A-1)")
                 info.description = description;

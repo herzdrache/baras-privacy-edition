@@ -44,8 +44,12 @@ pub fn AbilityIcon(
 ) -> Element {
     let (primary_url, primary_loaded) = use_icon_url(Some(ability_id as u64));
     // Only looked up once the primary id came back without an icon
-    let fallback_lookup = (primary_loaded() && primary_url().is_none()).then_some(fallback_id).flatten();
+    let fallback_lookup = (primary_loaded() && primary_url().is_none())
+        .then_some(fallback_id)
+        .flatten();
     let (fallback_url, fallback_loaded) = use_icon_url(fallback_lookup.map(|id| id as u64));
+    // A signal is callable but is not an `FnOnce`, so the closure stays
+    #[allow(clippy::redundant_closure)]
     let icon_url = move || primary_url().or_else(|| fallback_url());
     let loaded = move || primary_loaded() && fallback_loaded();
 
@@ -76,6 +80,17 @@ pub fn AbilityIcon(
     }
 }
 
+/// Icon data URL for `ability_id` (None = no icon), cached for the session.
+/// For markup built outside the component tree, such as chart tooltips.
+pub async fn fetch_icon_url(ability_id: u64) -> Option<String> {
+    if let Some(cached) = get_cached(ability_id) {
+        return cached;
+    }
+    let result = api::get_icon_preview(ability_id).await;
+    set_cached(ability_id, result.clone());
+    result
+}
+
 /// Icon data URL for `ability_id` (None = no icon), and whether the lookup is done.
 /// Re-fetches when the id changes; results are cached for the session.
 pub fn use_icon_url(ability_id: Option<u64>) -> (Signal<Option<String>>, Signal<bool>) {
@@ -98,9 +113,7 @@ pub fn use_icon_url(ability_id: Option<u64>) -> (Signal<Option<String>>, Signal<
         icon_url.set(None);
         loaded.set(false);
         spawn(async move {
-            let result = api::get_icon_preview(id).await;
-            set_cached(id, result.clone());
-            icon_url.set(result);
+            icon_url.set(fetch_icon_url(id).await);
             loaded.set(true);
         });
     }));

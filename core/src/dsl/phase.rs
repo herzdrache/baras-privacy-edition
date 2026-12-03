@@ -4,9 +4,9 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::CounterCondition;
 use super::condition::Condition;
 use super::triggers::Trigger;
-use super::CounterCondition;
 use crate::game_data::Difficulty;
 
 // Re-export Trigger as PhaseTrigger for backward compatibility during migration
@@ -28,6 +28,10 @@ pub struct PhaseDefinition {
     /// Optional in-game display text (defaults to name if not set)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_text: Option<String>,
+
+    /// Free-text note shown in the editor only; never read at runtime
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 
     /// What triggers this phase to start
     #[serde(alias = "trigger")]
@@ -70,9 +74,7 @@ impl PhaseDefinition {
     pub fn is_active_for(&self, difficulty: Option<Difficulty>) -> bool {
         self.enabled
             && (self.difficulties.is_empty()
-                || difficulty.is_some_and(|d| {
-                    self.difficulties.iter().any(|key| d.matches_config_key(key))
-                }))
+                || difficulty.is_some_and(|d| self.difficulties.iter().any(|key| d.matches_config_key(key))))
     }
 }
 
@@ -86,6 +88,7 @@ mod tests {
             name: id.to_string(),
             enabled,
             display_text: None,
+            note: None,
             start_trigger: trigger,
             end_trigger: None,
             preceded_by: None,
@@ -113,12 +116,14 @@ mod tests {
 
     #[test]
     fn initial_phase_respects_difficulty_and_enabled() {
-        let mut def = crate::dsl::BossEncounterDefinition::default();
-        def.phases = vec![
-            phase("disabled_cs", false, &[], Trigger::CombatStart),
-            phase("story_cs", true, &["story"], Trigger::CombatStart),
-            phase("master_cs", true, &["master"], Trigger::CombatStart),
-        ];
+        let def = crate::dsl::BossEncounterDefinition {
+            phases: vec![
+                phase("disabled_cs", false, &[], Trigger::CombatStart),
+                phase("story_cs", true, &["story"], Trigger::CombatStart),
+                phase("master_cs", true, &["master"], Trigger::CombatStart),
+            ],
+            ..Default::default()
+        };
 
         assert_eq!(
             def.initial_phase(Some(Difficulty::Story8)).map(|p| p.id.as_str()),

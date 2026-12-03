@@ -1,11 +1,13 @@
 //! Timer overlay settings tab, shared by groups A and B.
 
+use baras_types::MAX_TIMER_EMPHASIS_SECS;
 use dioxus::prelude::*;
 
+use crate::components::Slider;
 use crate::types::{OverlaySettings, TimerOverlayConfig};
 
 use super::draft::SettingsDraft;
-use super::widgets::{BorderRows, Check, ColorRow, DynamicBackground, FontScale, Group, OpacitySlider, ResetRow, Section};
+use super::widgets::{BorderRows, Check, ColorRow, DynamicBackground, FontScale, Group, ResetRow, Section};
 
 /// Which of the timer overlays this tab edits
 #[derive(Clone, Copy, PartialEq)]
@@ -28,20 +30,6 @@ impl TimerGroup {
             Self::B => &mut s.timers_b_overlay,
         }
     }
-
-    fn opacity(self, s: &OverlaySettings) -> u8 {
-        match self {
-            Self::A => s.timers_a_opacity,
-            Self::B => s.timers_b_opacity,
-        }
-    }
-
-    fn opacity_mut(self, s: &mut OverlaySettings) -> &mut u8 {
-        match self {
-            Self::A => &mut s.timers_a_opacity,
-            Self::B => &mut s.timers_b_opacity,
-        }
-    }
 }
 
 #[component]
@@ -53,10 +41,6 @@ pub fn TimersTab(draft: SettingsDraft, group: TimerGroup, actions: Element) -> E
     rsx! {
         div { class: "settings-section",
             Section { group: Group::Background,
-                OpacitySlider {
-                    value: group.opacity(&current_settings),
-                    on_change: move |v| draft.edit(|s| *group.opacity_mut(s) = v),
-                }
                 DynamicBackground { checked: cfg.dynamic_background, on_change: set(|c, v| c.dynamic_background = v) }
                 Check { label: "Gradient Bars", checked: cfg.bar_gradient, on_change: set(|c, v| c.bar_gradient = v) }
                 BorderRows {
@@ -69,6 +53,17 @@ pub fn TimersTab(draft: SettingsDraft, group: TimerGroup, actions: Element) -> E
             Section { group: Group::Layout,
                 Check { label: "Stack from Bottom", checked: cfg.stack_from_bottom, on_change: set(|c, v| c.stack_from_bottom = v) }
             }
+            Section { group: Group::Content,
+                Slider {
+                    label: "Emphasize Last",
+                    tooltip: "In a timer's final seconds its bar flashes and stays brighter. 0 turns it off.",
+                    value: cfg.emphasize_under_secs as f64,
+                    min: 0.0,
+                    max: MAX_TIMER_EMPHASIS_SECS as f64,
+                    suffix: "s",
+                    on_change: move |v: f64| draft.edit(|s| group.config_mut(s).emphasize_under_secs = v as f32),
+                }
+            }
             Section { group: Group::Text,
                 FontScale { value: cfg.font_scale, on_change: move |v| draft.edit(|s| group.config_mut(s).font_scale = v) }
                 ColorRow { label: "Font Color", value: cfg.font_color, on_change: move |v| draft.edit(|s| group.config_mut(s).font_color = v) }
@@ -76,7 +71,6 @@ pub fn TimersTab(draft: SettingsDraft, group: TimerGroup, actions: Element) -> E
             ResetRow {
                 on_reset: move |_| draft.edit(|s| {
                     *group.config_mut(s) = TimerOverlayConfig::default();
-                    *group.opacity_mut(s) = 180;
                 }),
                 actions,
             }

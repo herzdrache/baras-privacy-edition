@@ -2,24 +2,27 @@ mod area_index;
 mod background_tasks;
 mod config;
 mod error;
+mod failed_scans;
 mod interner;
 mod log_files;
+mod onedrive;
 mod parser;
 pub mod watcher;
 
 pub use error::{ConfigError, WatcherError};
+pub use failed_scans::FailedScans;
+pub use onedrive::{is_under_onedrive, onedrive_roots};
 
 pub use area_index::{
     FileAreaEntry, FileAreaIndex, LogAreaCache, SCAN_VERSION, default_cache_path, extract_areas_from_file,
 };
 pub use background_tasks::BackgroundTasks;
 pub use config::{
-    AlertsOverlayConfig, AppConfig, AppConfigExt, BossHealthConfig, ChallengeColumns,
-    ChallengeLayout, ChallengeOverlayConfig, Color, HotkeySettings, IconPosition, MAX_PROFILES,
-    OverlayAppearanceConfig, OverlayPositionConfig, OverlayProfile, OverlaySettings,
-    PersonalOverlayConfig, PersonalStat, PersonalStatCategory, RaidOverlaySettings,
-    TimerOverlayConfig, overlay_colors,
+    AlertsOverlayConfig, AppConfig, AppConfigExt, BossHealthConfig, ChallengeColumns, ChallengeLayout,
+    ChallengeOverlayConfig, Color, HotkeySettings, IconPosition, MAX_PROFILES, OverlayAppearanceConfig,
+    OverlayPositionConfig, OverlayProfile, OverlaySettings, PersonalOverlayConfig, PersonalStat, PersonalStatCategory,
+    RaidOverlaySettings, TimerOverlayConfig, overlay_colors,
 };
 pub use interner::{IStr, empty_istr, intern, resolve};
-pub use log_files::{DirectoryIndex, LogFileMetaData, parse_log_filename};
+pub use log_files::{DirectoryIndex, LogFileMetaData, extract_last_event_time, parse_log_filename};
 pub use parser::{DefinitionLoader, ParseResult, ParsingSession, parse_file, resolve_log_path};

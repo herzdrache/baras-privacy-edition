@@ -9,15 +9,14 @@ use std::collections::HashMap;
 use baras_core::context::{ChallengeColumns, ChallengeLayout, ChallengeOverlayConfig};
 use tiny_skia::Color;
 
+use super::samples::SAMPLE_PLAYERS;
 use super::{Overlay, OverlayConfigUpdate, OverlayData};
-use crate::class_icons::{
-    get_discipline_icon, get_role_colored_class_icon, get_white_class_icon, Role,
-};
+use crate::class_icons::{Role, get_discipline_icon, get_role_colored_class_icon, get_white_class_icon};
 use crate::frame::OverlayFrame;
 use crate::platform::{OverlayConfig, PlatformError};
 use crate::utils::{color_from_rgba, format_duration_short};
-use crate::widgets::{colors, Footer, Header, ProgressBar};
-use baras_types::{formatting, ClassIconMode};
+use crate::widgets::{Footer, Header, ProgressBar, colors};
+use baras_types::{ClassIconMode, MAX_BAR_GAP, formatting};
 
 /// Data for the challenges overlay
 #[derive(Debug, Clone, Default)]
@@ -53,6 +52,8 @@ pub struct ChallengeEntry {
     pub color: Option<Color>,
     /// Which columns to display for this challenge
     pub columns: ChallengeColumns,
+    /// One window of a per-occurrence challenge; drawn in a lighter shade
+    pub is_occurrence: bool,
 }
 
 impl Default for ChallengeEntry {
@@ -67,8 +68,20 @@ impl Default for ChallengeEntry {
             enabled: true,
             color: None,
             columns: ChallengeColumns::default(),
+            is_occurrence: false,
         }
     }
+}
+
+/// The challenge's bar color; a window's card is lighter so it reads apart
+/// from its total at a glance
+fn shade(challenge: &ChallengeEntry, default: Color) -> Color {
+    let c = challenge.color.unwrap_or(default);
+    if !challenge.is_occurrence {
+        return c;
+    }
+    let lift = |v: f32| v + (1.0 - v) * 0.45;
+    Color::from_rgba(lift(c.red()), lift(c.green()), lift(c.blue()), c.alpha()).unwrap_or(c)
 }
 
 /// A player's contribution to a challenge
@@ -101,7 +114,6 @@ pub struct PlayerContribution {
 const BASE_WIDTH: f32 = 320.0;
 const BASE_HEIGHT: f32 = 400.0;
 
-const BASE_PADDING: f32 = 6.0;
 const BASE_CARD_SPACING: f32 = 8.0;
 const BASE_BAR_HEIGHT: f32 = 18.0;
 const BASE_FONT_SIZE: f32 = 13.0;
@@ -118,7 +130,6 @@ const MAX_PLAYERS: usize = 8;
 pub struct ChallengeOverlay {
     frame: OverlayFrame,
     data: ChallengeData,
-    background_alpha: u8,
     config: ChallengeOverlayConfig,
     european_number_format: bool,
     /// Mirrors the global `class_icon_mode` used by metric overlays.
@@ -126,19 +137,13 @@ pub struct ChallengeOverlay {
 }
 
 impl ChallengeOverlay {
-    pub fn new(
-        overlay_config: OverlayConfig,
-        config: ChallengeOverlayConfig,
-        background_alpha: u8,
-    ) -> Result<Self, PlatformError> {
+    pub fn new(overlay_config: OverlayConfig, config: ChallengeOverlayConfig) -> Result<Self, PlatformError> {
         let mut frame = OverlayFrame::new(overlay_config, BASE_WIDTH, BASE_HEIGHT)?;
-        frame.set_background_alpha(background_alpha);
         frame.set_label("Challenges");
 
         Ok(Self {
             frame,
             data: ChallengeData::default(),
-            background_alpha,
             config,
             european_number_format: false,
             icon_mode: ClassIconMode::default(),
@@ -155,11 +160,6 @@ impl ChallengeOverlay {
 
     pub fn set_icon_mode(&mut self, mode: ClassIconMode) {
         self.icon_mode = mode;
-    }
-
-    pub fn set_background_alpha(&mut self, alpha: u8) {
-        self.background_alpha = alpha;
-        self.frame.set_background_alpha(alpha);
     }
 
     /// Number of card slots the window is divided into: the reserved count
@@ -179,14 +179,11 @@ impl ChallengeOverlay {
         let height = self.frame.height() as f32;
         let scale = self.frame.scale_factor();
 
-        let padding = self.frame.scaled(BASE_PADDING);
-        let card_spacing = self.frame.scaled(BASE_CARD_SPACING);
+        let padding = self.frame.edge_margin();
+        let card_spacing = BASE_CARD_SPACING;
         let mut bar_height = self.frame.scaled(BASE_BAR_HEIGHT);
-        // Gap between player bars is proportional to bar height so it stays
-        // consistent across scales/resolutions. 0.0 = connected. The 0.2 default
-        // closely matches the legacy fixed 3px gap at the 18px base bar height.
-        let spacing_ratio = self.config.bar_spacing_ratio.clamp(0.0, 0.6);
-        let mut bar_spacing = bar_height * spacing_ratio;
+        // Gap between player bars in flat pixels, never scaled. 0 = connected
+        let mut bar_spacing = self.config.bar_gap.clamp(0.0, MAX_BAR_GAP);
         let font_scale = self.config.font_scale.clamp(0.3, 3.0);
         let mut font_size = self.frame.scaled(BASE_FONT_SIZE * font_scale);
         let mut header_font_size = self.frame.scaled(BASE_HEADER_FONT_SIZE * font_scale);
@@ -208,7 +205,11 @@ impl ChallengeOverlay {
         // reserved slots sit while positioning the window.
         let enabled_challenges: Vec<ChallengeEntry> = if self.frame.is_in_move_mode() {
             let reserved = (self.config.visible_challenges as usize).min(8);
-            let n = if reserved > 0 { reserved } else { 2.min(max_display.max(1)) };
+            let n = if reserved > 0 {
+                reserved
+            } else {
+                2.min(max_display.max(1))
+            };
             sample_challenges(n)
         } else {
             self.data
@@ -244,9 +245,7 @@ impl ChallengeOverlay {
             // scaling up to fill the window.
             let content_height_est = match layout {
                 ChallengeLayout::Vertical => {
-                    slots as f32 * card_height_est
-                        + (slots.saturating_sub(1)) as f32 * card_spacing
-                        + padding * 2.0
+                    slots as f32 * card_height_est + (slots.saturating_sub(1)) as f32 * card_spacing + padding * 2.0
                 }
                 ChallengeLayout::Horizontal => card_height_est + padding * 2.0,
             };
@@ -254,11 +253,7 @@ impl ChallengeOverlay {
             // With reserved slots, allow more up-scaling than auto mode so a
             // card genuinely fills its 1/N share of the window instead of
             // stopping short and leaving whitespace.
-            let max_upscale = if self.config.visible_challenges > 0 {
-                2.5
-            } else {
-                1.8
-            };
+            let max_upscale = if self.config.visible_challenges > 0 { 2.5 } else { 1.8 };
             let content_scale = (height / content_height_est).clamp(0.8, max_upscale);
 
             // Fonts are additionally capped by card width: horizontal slots
@@ -268,13 +263,11 @@ impl ChallengeOverlay {
             let card_width = match layout {
                 ChallengeLayout::Vertical => width - padding * 2.0,
                 ChallengeLayout::Horizontal => {
-                    (width - padding * 2.0 - card_spacing * slots.saturating_sub(1) as f32)
-                        / slots as f32
+                    (width - padding * 2.0 - card_spacing * slots.saturating_sub(1) as f32) / slots as f32
                 }
             };
             let natural_width = (self.frame.scaled(BASE_WIDTH) - padding * 2.0).max(1.0);
-            let font_content_scale = content_scale
-                .min((card_width / natural_width * 1.5).max(0.5));
+            let font_content_scale = content_scale.min((card_width / natural_width * 1.5).max(0.5));
 
             bar_height *= content_scale;
             bar_spacing *= content_scale;
@@ -308,18 +301,14 @@ impl ChallengeOverlay {
 
         // Bottom-anchor the card group in vertical layout when stacking from
         // the end; clamp to the top when content overflows the window.
-        let content_y = if layout == ChallengeLayout::Vertical
-            && self.config.stack_from_end
-            && num_visible > 0
-        {
+        let content_y = if layout == ChallengeLayout::Vertical && self.config.stack_from_end && num_visible > 0 {
             (height - content_height).max(0.0)
         } else {
             0.0
         };
 
         if self.config.dynamic_background {
-            self.frame
-                .begin_frame_with_content_rect(content_y, content_height);
+            self.frame.begin_frame_with_content_rect(content_y, content_height);
         } else {
             self.frame.begin_frame();
         }
@@ -395,7 +384,7 @@ impl ChallengeOverlay {
                 y += card_spacing;
             }
 
-            let bar_color = challenge.color.unwrap_or(default_bar_color);
+            let bar_color = shade(challenge, default_bar_color);
 
             // Render challenge card header
             y = self.render_challenge_header(
@@ -473,8 +462,7 @@ impl ChallengeOverlay {
 
         // Anchor the card group to the right edge when stacking from the end.
         let x_start = if self.config.stack_from_end {
-            let group_w = card_width * num_challenges as f32
-                + card_spacing * (num_challenges - 1) as f32;
+            let group_w = card_width * num_challenges as f32 + card_spacing * (num_challenges - 1) as f32;
             width - padding - group_w
         } else {
             padding
@@ -484,7 +472,7 @@ impl ChallengeOverlay {
             let card_x = x_start + (card_width + card_spacing) * idx as f32;
             let mut y = padding;
 
-            let bar_color = challenge.color.unwrap_or(default_bar_color);
+            let bar_color = shade(challenge, default_bar_color);
 
             // Render challenge card header
             y = self.render_challenge_header(
@@ -565,18 +553,12 @@ impl ChallengeOverlay {
         // available room (very narrow card), step the font size down until it
         // fits — this keeps long challenge names like "Extraneous Expulsion"
         // readable instead of clipping into the duration text.
-        let (display_title, display_font_size) =
-            self.fit_header_title(&challenge.name, title_max, header_font_size);
+        let (display_title, display_font_size) = self.fit_header_title(&challenge.name, title_max, header_font_size);
 
         let baseline_shift = (header_font_size - display_font_size) * 0.3;
         let display_y = title_y - baseline_shift;
-        self.frame.draw_text_glowed(
-            &display_title,
-            x,
-            display_y,
-            display_font_size,
-            font_color,
-        );
+        self.frame
+            .draw_text_glowed(&display_title, x, display_y, display_font_size, font_color);
 
         if let Some(s) = duration_str {
             self.frame
@@ -593,12 +575,7 @@ impl ChallengeOverlay {
 
     /// Fit a header title into `max_width` by truncation first, then by
     /// shrinking the font when truncation alone can't fit a meaningful prefix.
-    fn fit_header_title(
-        &mut self,
-        title: &str,
-        max_width: f32,
-        font_size: f32,
-    ) -> (String, f32) {
+    fn fit_header_title(&mut self, title: &str, max_width: f32, font_size: f32) -> (String, f32) {
         if max_width <= 0.0 {
             return (String::new(), font_size);
         }
@@ -673,18 +650,20 @@ impl ChallengeOverlay {
             let icon_name = match self.icon_mode {
                 ClassIconMode::None => None,
                 ClassIconMode::Class => player.class_icon.as_ref(),
-                ClassIconMode::Discipline => {
-                    player.discipline_icon.as_ref().or(player.class_icon.as_ref())
-                }
+                ClassIconMode::Discipline => player.discipline_icon.as_ref().or(player.class_icon.as_ref()),
             };
             let has_icon = icon_name.is_some();
 
-            let mut bar = ProgressBar::new(crate::stream_privacy::player_label(&player.name, player.role, player.is_local, Some(player.entity_id)).as_ref(), progress)
-                .with_fill_color(bar_color)
-                .with_bg_color(bg_color)
-                .with_text_color(font_color)
-                .with_gradient(self.config.bar_gradient)
-                .with_text_glow();
+            let mut bar = ProgressBar::new(
+                crate::stream_privacy::player_label(&player.name, player.role, player.is_local, Some(player.entity_id))
+                    .as_ref(),
+                progress,
+            )
+            .with_fill_color(bar_color)
+            .with_bg_color(bg_color)
+            .with_text_color(font_color)
+            .with_gradient(self.config.bar_gradient)
+            .with_text_glow();
 
             if player.is_local {
                 bar = bar.with_bold_text();
@@ -732,15 +711,7 @@ impl ChallengeOverlay {
                 }
             }
 
-            bar.render(
-                &mut self.frame,
-                x,
-                y,
-                width,
-                bar_height,
-                font_size - 2.0,
-                bar_radius,
-            );
+            bar.render(&mut self.frame, x, y, width, bar_height, font_size - 2.0, bar_radius);
 
             // Draw class/discipline icon on top of the bar — same lookup
             // semantics as metric.rs: discipline icons are raw, class icons
@@ -756,15 +727,8 @@ impl ChallengeOverlay {
                 if let Some(icon) = icon {
                     let icon_x = x + icon_padding;
                     let icon_y = y + icon_padding;
-                    self.frame.draw_image_with_shadow(
-                        &icon.rgba,
-                        icon.width,
-                        icon.height,
-                        icon_x,
-                        icon_y,
-                        icon_size,
-                        icon_size,
-                    );
+                    self.frame
+                        .draw_image_with_shadow(icon, icon_x, icon_y, icon_size, icon_size);
                 }
             }
 
@@ -787,11 +751,7 @@ impl ChallengeOverlay {
         font_color: Color,
     ) -> f32 {
         let total_sum: i64 = challenge.by_player.iter().map(|p| p.value).sum();
-        let total_per_sec: f32 = challenge
-            .by_player
-            .iter()
-            .filter_map(|p| p.per_second)
-            .sum();
+        let total_per_sec: f32 = challenge.by_player.iter().filter_map(|p| p.per_second).sum();
 
         // Use Footer widget for consistent alignment with metric overlays
         let eu = self.european_number_format;
@@ -820,8 +780,7 @@ impl ChallengeOverlay {
             }
             ChallengeColumns::PerSecondOnly => {
                 // Single column: just per_second
-                Footer::new(formatting::format_compact(total_per_sec as i64, eu))
-                    .with_color(font_color)
+                Footer::new(formatting::format_compact(total_per_sec as i64, eu)).with_color(font_color)
             }
             ChallengeColumns::PercentOnly => {
                 // Single column: 100%
@@ -870,16 +829,6 @@ fn sample_challenges(n: usize) -> Vec<ChallengeEntry> {
         ("Bulwark Damage", 120.0),
         ("Firebrand Damage", 120.0),
     ];
-    const PLAYERS: [(&str, f32, &str, &str, Role); 8] = [
-        ("Zas'kel", 1.00, "marauder", "annihilation", Role::Damage),
-        ("Vharowyn", 0.92, "sniper", "virulence", Role::Damage),
-        ("Ondorru", 0.84, "mercenary", "arsenal", Role::Damage),
-        ("Xal-vyr", 0.76, "assassin", "hatred", Role::Damage),
-        ("Miralei", 0.67, "sorcerer", "lightning", Role::Damage),
-        ("Teekay", 0.58, "operative", "medicine", Role::Healer),
-        ("Serapha", 0.49, "sorcerer", "corruption", Role::Healer),
-        ("Brontes'bane", 0.38, "juggernaut", "immortal", Role::Tank),
-    ];
 
     CARDS
         .iter()
@@ -887,8 +836,8 @@ fn sample_challenges(n: usize) -> Vec<ChallengeEntry> {
         .enumerate()
         .map(|(card_idx, &(name, duration))| {
             let base = 1_850_000.0 * (1.0 - card_idx as f32 * 0.07);
-            let total: f32 = PLAYERS.iter().map(|p| p.1 * base).sum();
-            let by_player = PLAYERS
+            let total: f32 = SAMPLE_PLAYERS.iter().map(|p| p.1 * base).sum();
+            let by_player = SAMPLE_PLAYERS
                 .iter()
                 .enumerate()
                 .map(|(i, &(pname, frac, class, disc, role))| {
@@ -916,6 +865,7 @@ fn sample_challenges(n: usize) -> Vec<ChallengeEntry> {
                 enabled: true,
                 color: None,
                 columns: ChallengeColumns::default(),
+                is_occurrence: false,
             }
         })
         .collect()
@@ -939,10 +889,8 @@ impl Overlay for ChallengeOverlay {
     }
 
     fn update_config(&mut self, config: OverlayConfigUpdate) {
-        if let OverlayConfigUpdate::Challenge(challenge_config, alpha, european, icon_mode) = config
-        {
+        if let OverlayConfigUpdate::Challenge(challenge_config, european, icon_mode) = config {
             self.set_config(challenge_config);
-            self.set_background_alpha(alpha);
             self.european_number_format = european;
             self.set_icon_mode(icon_mode);
         }
@@ -950,10 +898,6 @@ impl Overlay for ChallengeOverlay {
 
     fn render(&mut self) {
         self.render_overlay();
-    }
-
-    fn poll_events(&mut self) -> bool {
-        self.frame.poll_events()
     }
 
     fn frame(&self) -> &OverlayFrame {

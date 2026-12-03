@@ -1,17 +1,24 @@
 pub mod challenge;
+pub mod challenge_occurrence;
+pub mod challenge_occurrence_summary;
+#[cfg(test)]
+mod challenge_occurrence_tests;
 pub mod combat;
-pub mod effect_instance;
+#[cfg(test)]
+mod combat_deaths_tests;
 pub mod entity_info;
 pub mod metrics;
 pub mod pvp_faction;
+pub mod pvp_score;
 pub mod shielding;
 pub mod summary;
 
 pub use challenge::{ChallengeTracker, ChallengeValue};
+pub use challenge_occurrence::ChallengeOccurrence;
 pub use combat::{ActiveBoss, CombatEncounter, ProcessingMode};
-pub use effect_instance::EffectInstance;
 pub use pvp_faction::{PvpFaction, PvpFactionMap, PvpFactionTracker, PvpOutcome};
-pub use shielding::ShieldContext;
+pub use pvp_score::PvpScore;
+pub use shielding::{ShieldCredit, ShieldTracker};
 
 use chrono::NaiveDateTime;
 
@@ -85,7 +92,6 @@ impl OverlayHealthEntry {
 
     /// Whether this entity has been pushed out of combat (HP% at or below pushes_at threshold)
     pub fn is_pushed(&self) -> bool {
-        self.pushes_at
-            .map_or(false, |threshold| self.percent() <= threshold)
+        self.pushes_at.is_some_and(|threshold| self.percent() <= threshold)
     }
 }

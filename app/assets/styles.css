@@ -5,119 +5,13 @@
 :root {
   /* ─── Typography ─────────────────────────────────────────────────────────────── */
   --font-base: clamp(10px, 1.8vh, 16px);
-  --font-family: Inter, Avenir, Helvetica, Arial, sans-serif;
-  --font-mono: "Consolas", "Monaco", monospace;
-
-  /* ─── Colors - Brand ─────────────────────────────────────────────────────────── */
-  --swtor-blue: #4a9eff;
-  --swtor-blue-bright: #6ab0ff;
-  --swtor-blue-dim: #2d5a8a;
-  --swtor-blue-glow: var(--blue-alpha-20);
-  --swtor-gold: #c9a227;
-  --swtor-gold-dim: #8a7020;
-  --swtor-gold-glow: rgba(201, 162, 39, 0.3);
-  --accent-gold: #d4a843;
-  --swtor-red: #ff4a4a;
-  --swtor-orange: #ff8c42;
-  --swtor-orange-alpha-15: rgba(255, 140, 66, 0.15);
-
-  /* ─── Colors - Semantic ──────────────────────────────────────────────────────── */
-  --color-success: #5fd98e;
-  --color-success-bg: rgba(95, 217, 142, 0.15);
-  --color-success-bg-hover: rgba(95, 217, 142, 0.25);
-  --color-success-border: rgba(95, 217, 142, 0.4);
-  --color-error: #e87575;
-  --color-error-bg: rgba(232, 117, 117, 0.15);
-  --color-error-bg-hover: rgba(232, 117, 117, 0.25);
-  --color-error-border: rgba(232, 117, 117, 0.4);
-  --color-warning: #d4a850;
-  --color-warning-bg: rgba(212, 168, 80, 0.2);
-  --color-warning-bg-hover: rgba(212, 168, 80, 0.3);
-  --color-warning-border: rgba(212, 168, 80, 0.4);
-
-  /* ─── Colors - Text ──────────────────────────────────────────────────────────── */
-  --text-primary: #f6f6f6;
-  --text-secondary: #ccc;
-  --text-tertiary: #aaa;
-  --text-muted: #888;
-  --text-disabled: #666;
-
-  /* ─── Colors - Backgrounds ───────────────────────────────────────────────────── */
-  --bg-body: #2f2f2f;
-  --bg-dark: #1a1a1f;
-  --bg-mid: #252530;
-  --bg-light: #2f2f38;
-  --bg-input: #2a2a2f;
-  --bg-elevated: rgba(40, 40, 45, 0.9);
-  --bg-card: var(--bg-light);
-  --bg-card-header: #2a2a33;
-  --bg-card-input: #24242c;
-  --bg-deep: #18181d;
-  --bg-raised: #3a3a3a;
-  --btn-top: rgba(50, 50, 55, 0.9);
-  --btn-bottom: rgba(35, 35, 40, 0.95);
-  --btn-hover-top: rgba(60, 60, 65, 0.95);
-  --btn-hover-bottom: rgba(45, 45, 50, 0.95);
-
-  --text-gold: #e8c060;
-  --text-accent: #8cc4ff;
-  --text-violet: #c0a0dc;
-  --text-heading: #2d5a8a;
-
-  /* Foreground channel for translucent tints (white on dark, black on light) */
-  --fg-rgb: 255, 255, 255;
-  --bg-hover: rgba(var(--fg-rgb), 0.05);
-  /* Scales black recessed-well backgrounds (lighter wells on light theme) */
-  --recess-k: 1;
-  /* Card / table wells: recessed on dark, white cards on light */
-  --well-bg: rgba(0, 0, 0, 0.22);
-  /* Base lightness of phase timeline segments (hue/sat come from phase_color) */
-  --phase-l: 30%;
-  /* Plot surface: a recessed well on dark, a near-white card on light */
-  --chart-bg: rgba(0, 0, 0, 0.22);
-  /* Categorical chart series, in a fixed order */
-  --series-1: #3987e5;
-  --series-2: #d95926;
-  --series-3: #199e70;
-  --series-4: #c98500;
-  --series-5: #d55181;
-  --series-6: #008300;
-  --series-7: #9085e9;
-  --series-8: #e66767;
-  /* 9–16: extra hues for 16-player raids */
-  --series-9: #22b5c9;
-  --series-10: #8cb400;
-  --series-11: #c05ad0;
-  --series-12: #b07848;
-  --series-13: #8a9bb0;
-  --series-14: #e0c832;
-  --series-15: #b8406a;
-  --series-16: #7fd1b0;
-  /* Ability usage timeline series */
-  --usage-1: rgba(255, 200, 50, 0.85);
-  --usage-2: rgba(100, 200, 255, 0.85);
-  --usage-3: rgba(255, 100, 150, 0.85);
-  --usage-4: rgba(150, 255, 100, 0.85);
-  --usage-5: rgba(200, 150, 255, 0.85);
-  --usage-6: rgba(255, 180, 100, 0.85);
-
-  /* ─── Colors - Borders ───────────────────────────────────────────────────────── */
-  --border-subtle: rgba(var(--fg-rgb), 0.05);
-  --border-light: rgba(var(--fg-rgb), 0.1);
-  --border-medium: rgba(var(--fg-rgb), 0.15);
-  --border-strong: #4a4a4a;
-  --border-accent: rgba(74, 158, 255, 0.12);
-  --border-accent-medium: rgba(74, 158, 255, 0.2);
-  --border-accent-strong: rgba(74, 158, 255, 0.3);
-  --border-accent-heavy: rgba(74, 158, 255, 0.4);
-
-  /* ─── Blue Alpha Variants (for backgrounds, hovers, glows) ────────────────────── */
-  --blue-alpha-5: rgba(74, 158, 255, 0.05);
-  --blue-alpha-8: rgba(74, 158, 255, 0.08);
-  --blue-alpha-10: rgba(74, 158, 255, 0.1);
-  --blue-alpha-15: rgba(74, 158, 255, 0.15);
-  --blue-alpha-20: rgba(74, 158, 255, 0.2);
-  --blue-alpha-25: rgba(74, 158, 255, 0.25);
+  /* --ui-font / --numbers-font: the installed fonts picked in Settings, set inline */
+  --font-family: var(--ui-font, Inter), Avenir, Helvetica, Arial, sans-serif;
+  --font-mono: var(--numbers-font, "Consolas"), "Monaco", monospace;
+  /* Row text of the Analysis tables; their headers are 0.75rem */
+  --table-font-size: 0.875rem;
+  /* Row spacing multiplier for tables and lists (Settings → Density) */
+  --row-k: 1;
 
   /* ─── Spacing ────────────────────────────────────────────────────────────────── */
   --space-xs: 0.25em;
@@ -127,17 +21,14 @@
   --space-xl: 1.5em;
 
   /* ─── Border Radius ──────────────────────────────────────────────────────────── */
+  --select-caret: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%23888' d='M2 4l4 4 4-4z'/%3E%3C/svg%3E");
   --radius-sm: 3px;
   --radius-md: 4px;
   --radius-lg: 6px;
   --radius-xl: 8px;
   --radius-round: 50%;
 
-  /* ─── Shadows ────────────────────────────────────────────────────────────────── */
-  --shadow-sm: 0 2px 4px rgba(0, 0, 0, 0.2);
-  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.3);
-  --shadow-lg: 0 4px 20px rgba(0, 0, 0, 0.4);
-  --shadow-glow-blue: 0 0 12px var(--blue-alpha-20);
+  /* Colors and shadows are per theme: see themes/dark.css (the base) */
 
   /* ─── Gradients ──────────────────────────────────────────────────────────────── */
   --gradient-panel: linear-gradient(
@@ -155,6 +46,15 @@
   --transition-fast: 0.1s ease;
   --transition-normal: 0.15s ease;
   --transition-slow: 0.25s ease;
+  /* What interactive elements animate between states, in place of `all`:
+     `all` also eased sizes and font changes nobody meant to animate */
+  --transition-props: background-color, color, border-color, box-shadow, opacity, transform;
+
+  /* ─── Stacking layers ────────────────────────────────────────────────────────── */
+  /* App-wide layers only; z-index inside a component (sticky table heads, chart
+     marks) stays local and below --z-header */
+  --z-header: 200; /* header and its menus, over page content */
+  --z-overlay: 1000; /* drawers, modals, fullscreen panels, over the header */
 
   /* ─── Legacy (for compatibility) ─────────────────────────────────────────────── */
   --swtor-bg-dark: var(--bg-dark);
@@ -165,7 +65,8 @@
   /* ─── Root Typography ────────────────────────────────────────────────────────── */
   font-family: var(--font-family);
   font-size: 16px;
-  line-height: 24px;
+  /* rem, not unitless: rows keep today's 24px rhythm but grow with text scaling */
+  line-height: 1.5rem;
   font-weight: 400;
   color: var(--text-primary);
   background-color: var(--bg-body);
@@ -174,119 +75,15 @@
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   -webkit-text-size-adjust: 100%;
-  color-scheme: dark;
 }
 
-/* ═══════════════════════════════════════════════════════════════════════════
-   Light Theme — overrides color tokens only; applied via <html data-theme="light">
-   ═══════════════════════════════════════════════════════════════════════════ */
-:root[data-theme="light"] {
-  color-scheme: light;
+/* Density: tighter or roomier rows, via the vertical padding of the main tables and lists */
+:root[data-density="compact"] {
+  --row-k: 0.5;
+}
 
-  --swtor-blue: #1f6fd1;
-  --swtor-blue-bright: #1a5fb4;
-  --swtor-blue-dim: #9cc3ef;
-  --swtor-gold: #806408;
-  --swtor-gold-dim: #c9a227;
-  --swtor-gold-glow: rgba(154, 122, 16, 0.25);
-  --accent-gold: #8f6a10;
-  --swtor-red: #d03030;
-  --swtor-orange: #b54708;
-  --swtor-orange-alpha-15: rgba(194, 90, 16, 0.12);
-
-  --color-success: #1e8a4c;
-  --color-success-bg: rgba(30, 138, 76, 0.12);
-  --color-success-bg-hover: rgba(30, 138, 76, 0.2);
-  --color-success-border: rgba(30, 138, 76, 0.4);
-  --color-error: #b42318;
-  --color-error-bg: rgba(196, 60, 60, 0.1);
-  --color-error-bg-hover: rgba(196, 60, 60, 0.18);
-  --color-error-border: rgba(196, 60, 60, 0.4);
-  --color-warning: #8a5e00;
-  --color-warning-bg: rgba(154, 106, 0, 0.12);
-  --color-warning-bg-hover: rgba(154, 106, 0, 0.2);
-  --color-warning-border: rgba(154, 106, 0, 0.4);
-
-  --text-primary: #1d1d22;
-  --text-secondary: #3c3c44;
-  --text-tertiary: #55555e;
-  --text-muted: #6e6e78;
-  --text-disabled: #9a9aa2;
-  --text-gold: #7a5800;
-  --text-accent: #1a5fb4;
-  --text-violet: #6a3fa0;
-  --text-heading: #1d5296;
-  /* Vivid status text: undefined in dark (each rule keeps its own color via
-     the var() fallback), darkened here for contrast on light surfaces */
-  --lt-red: #b42318;
-  --lt-orange: #b54708;
-  --lt-yellow: #8a6400;
-  --lt-green: #1a7f45;
-  --lt-cyan: #0e7490;
-  --lt-blue: #1f5fa8;
-  --lt-violet: #7a3fa0;
-  --phase-l: 78%;
-  --chart-bg: #fbfbfc;
-  /* Categorical chart series, in a fixed order */
-  --series-1: #2a78d6;
-  --series-2: #eb6834;
-  --series-3: #1baf7a;
-  --series-4: #eda100;
-  --series-5: #e87ba4;
-  --series-6: #008300;
-  --series-7: #6250d6;
-  --series-8: #e34948;
-  --series-9: #0f8fa3;
-  --series-10: #6a8a00;
-  --series-11: #a23bb3;
-  --series-12: #8f5a2e;
-  --series-13: #5e6f85;
-  --series-14: #b39b00;
-  --series-15: #9a2a52;
-  --series-16: #3f9e7c;
-  --usage-1: #b7791f;
-  --usage-2: #1f7ab8;
-  --usage-3: #c2255c;
-  --usage-4: #2f8a3a;
-  --usage-5: #7048c0;
-  --usage-6: #c4581a;
-
-  /* Panels and sidebars darken inward like dark; inputs and card wells are white */
-  --bg-body: #f6f6f8;
-  --bg-dark: #d7d7de;
-  --bg-mid: #e0e0e6;
-  --bg-light: #f1f1f4;
-  --bg-input: #ffffff;
-  --bg-elevated: rgba(255, 255, 255, 0.96);
-  --bg-card-header: #eaeaee;
-  --bg-card-input: #ffffff;
-  --bg-deep: #cfcfd7;
-  --bg-raised: #ffffff;
-  --btn-top: #ffffff;
-  --btn-bottom: #ececf0;
-  --btn-hover-top: #ffffff;
-  --btn-hover-bottom: #e4e4ea;
-
-  --fg-rgb: 0, 0, 0;
-  --recess-k: 0.4;
-  /* A faint top-to-bottom fall so wells aren't flat white */
-  --well-bg: linear-gradient(180deg, #ffffff 0%, #f5f5f8 100%);
-  --border-strong: #bdbdc6;
-  --border-accent: rgba(31, 111, 209, 0.18);
-  --border-accent-medium: rgba(31, 111, 209, 0.28);
-  --border-accent-strong: rgba(31, 111, 209, 0.38);
-  --border-accent-heavy: rgba(31, 111, 209, 0.5);
-
-  --blue-alpha-5: rgba(31, 111, 209, 0.05);
-  --blue-alpha-8: rgba(31, 111, 209, 0.08);
-  --blue-alpha-10: rgba(31, 111, 209, 0.1);
-  --blue-alpha-15: rgba(31, 111, 209, 0.14);
-  --blue-alpha-20: rgba(31, 111, 209, 0.18);
-  --blue-alpha-25: rgba(31, 111, 209, 0.22);
-
-  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.08);
-  --shadow-md: 0 3px 10px rgba(0, 0, 0, 0.1);
-  --shadow-lg: 0 4px 18px rgba(0, 0, 0, 0.14);
+:root[data-density="comfortable"] {
+  --row-k: 1.5;
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════════
@@ -340,7 +137,7 @@ select,
   appearance: none;
   -webkit-appearance: none;
   -moz-appearance: none;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%23888' d='M2 4l4 4 4-4z'/%3E%3C/svg%3E");
+  background-image: var(--select-caret);
   background-repeat: no-repeat;
   background-position: right 0.5em center;
 }
@@ -388,17 +185,23 @@ select optgroup {
   width: 100%;
   overflow: hidden;
   gap: 0.75vh;
-  --side-drawer-w: min(560px, 92vw);
+  --side-drawer-w: min(35rem, 92vw);
 }
 
 /* Overlays page: the settings panel docks under the header as a second
    column, always open beside the overlay controls */
 .container:has(> .settings-panel) {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(340px, 38vw, 560px);
+  grid-template-columns: minmax(0, 1fr) clamp(24rem, 38vw, 46rem);
   grid-template-rows: auto minmax(0, 1fr);
   column-gap: 0.5em;
   align-items: stretch;
+}
+
+/* Another tab is open: the panel stays mounted with its draft, out of sight
+   and out of the docked layout above */
+.drawer.settings-panel-parked {
+  display: none;
 }
 
 .container:has(> .settings-panel) > .app-header {
@@ -421,8 +224,9 @@ select optgroup {
   width: auto;
   min-height: 0;
   border: 1px solid var(--blue-alpha-20);
-  border-radius: var(--radius-xl) 0 0 0;
+  border-radius: var(--radius-xl) 0 0 var(--radius-xl);
   box-shadow: none;
+  /* Docked, not a drawer: no slide-in */
   animation: none;
 }
 
@@ -441,6 +245,8 @@ select optgroup {
   );
   border-bottom: 1px solid var(--swtor-border);
   border-radius: 0 0 var(--radius-xl) var(--radius-xl);
+  /* One layer for the header, so its menus open over the page below */
+  z-index: var(--z-header);
 }
 
 .app-header h1 {
@@ -457,16 +263,29 @@ select optgroup {
 
 /* Single header row: brand | navigation | overlay controls, files, settings */
 .header-bar {
-  /* Brand and version keep their natural width; navigation centers in the rest */
+  /* Brand and meta keep their natural width; navigation centers in the rest.
+     Not equal side columns: those would reserve the brand's width on the
+     narrow meta side too. The nav column is the one that gives way, so when
+     room runs out its labels ellipsize instead of sliding over the brand */
   display: grid;
-  /* The side columns never drop below their content, so when room runs out
-     it is the nav column that gives way and its labels ellipsize, instead of
-     the nav growing to its full width and sliding over the brand */
-  grid-template-columns: minmax(min-content, 1fr) minmax(0, auto) minmax(min-content, 1fr);
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
+  /* The nav collapses by its own width in em (see Header tabs responsive),
+     so desktop text scaling and page zoom move the breakpoints with the text */
+  container: header-bar / inline-size;
   gap: 0.75em;
   padding: 0.2em 2vw 0.25em;
   border-bottom: 1px solid var(--border-subtle);
+  /* The size container is its own stacking context, which traps the menus'
+     z-index: lift it over the status row that follows */
+  position: relative;
+  z-index: 1;
+}
+
+/* The size container is also the containing block of fixed descendants, so a
+   menu backdrop's inset: 0 would cover only this bar: stretch it to the window */
+.header-bar .nav-menu-backdrop {
+  inset: -100vh -100vw;
 }
 
 /* Second row: action group on the left, session bar filling the rest */
@@ -476,6 +295,7 @@ select optgroup {
   gap: 1em;
   padding: 0 2vw;
   border-top: 1px solid var(--border-subtle);
+  container: status-row / inline-size;
 }
 .header-actions {
   display: flex;
@@ -546,7 +366,7 @@ select optgroup {
   gap: 0 1.25em;
 }
 .settings-page .settings-col {
-  flex: 1 1 460px;
+  flex: 1 1 28.75rem;
   min-width: 0;
 }
 .settings-page .settings-section {
@@ -615,13 +435,16 @@ select optgroup {
   display: inline-flex;
   align-items: center;
   gap: 0.35em;
-  padding: 0.15em 0.7em;
+  padding: 0.3em 0.75em;
   border: 1px solid transparent;
   border-radius: 7px;
   background: transparent;
+  box-shadow: none; /* not the base button shadow: only the picked one lifts */
   color: var(--text-tertiary);
   font: inherit;
   font-size: 0.9em;
+  /* `font: inherit` brings the root's 24px line box, far taller than this text */
+  line-height: 1.25;
   font-weight: 500;
   cursor: pointer;
   transition: background-color var(--transition-fast), color var(--transition-fast),
@@ -629,6 +452,12 @@ select optgroup {
 }
 
 /* Full-width variant: equal segments across the container */
+/* A faction emblem as the ability naming toggle's label */
+.naming-emblem {
+  display: block;
+  width: 18px;
+  height: 18px;
+}
 .filter-pills.seg-fill { display: flex; }
 .filter-pills.seg-fill .seg { flex: 1; justify-content: center; white-space: nowrap; }
 
@@ -643,7 +472,7 @@ select optgroup {
 .filter-pills .seg.active > i { color: var(--swtor-blue); }
 .filter-pills .seg.active.tier-story > i { color: var(--color-success); }
 .filter-pills .seg.active.tier-veteran > i { color: var(--text-gold); }
-.filter-pills .seg.active.tier-master > i { color: var(--lt-red, #f08080); }
+.filter-pills .seg.active.tier-master > i { color: var(--text-red); }
 .filter-pills .seg.active.size > i { color: var(--swtor-blue-bright); }
 
 .filter-pills .seg.role img {
@@ -664,7 +493,7 @@ select optgroup {
 }
 .app-header .privacy-edition-label {
   font-family: sans-serif;
-  font-size: 0.65rem;
+  font-size: 0.6875rem;
   font-weight: 700;
   letter-spacing: 0.08em;
   color: #ff7f00;
@@ -680,6 +509,13 @@ select optgroup {
   object-fit: contain;
 }
 
+/* Faction theme emblem beside the logo (Republic, Empire, Mandalorian, Chiss) */
+.app-header .header-emblem {
+  width: clamp(22px, 4vh, 38px);
+  height: clamp(22px, 4vh, 38px);
+  object-fit: contain;
+}
+
 .app-header .header-version-group {
   display: flex;
   flex-direction: row;
@@ -689,29 +525,89 @@ select optgroup {
   gap: 0.4rem;
 }
 
-.app-header .header-links {
-  display: flex;
+/* Log files drawer toggle: an action beside the nav, not one of its views */
+.app-header .header-files-btn {
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 0.4rem;
+  padding: 0.4em 0.6em;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  box-shadow: none;
+  color: var(--text-tertiary);
+  font: inherit;
+  font-size: 1.1em;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color var(--transition-fast), color var(--transition-fast),
+    border-color var(--transition-fast);
 }
 
-.app-header .header-link {
+.app-header .header-files-btn:hover {
+  background: rgba(var(--fg-rgb), 0.06);
+  color: var(--text-primary);
+}
+
+.app-header .header-files-btn.active {
+  background: var(--bg-raised);
+  border-color: rgba(var(--fg-rgb), 0.08);
   color: var(--swtor-blue);
-  font-size: clamp(0.75rem, 1.4vh, 1rem);
-  opacity: 0.5;
-  transition: opacity 0.2s;
-}
-
-.app-header .header-link:hover {
-  opacity: 1;
 }
 
 .app-header .header-version {
-  font-size: clamp(0.6rem, 1.2vh, 0.8rem);
+  font-size: 0.8rem;
   color: var(--text-disabled);
 }
 
+.app-header .header-version.update-available {
+  background: linear-gradient(
+    135deg,
+    rgba(255, 193, 7, 0.25),
+    rgba(255, 193, 7, 0.15)
+  );
+  border: 1px solid rgba(255, 193, 7, 0.6);
+  color: var(--text-gold);
+  font-weight: 600;
+  padding: 0.2em 0.6em;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: var(--transition-normal);
+  transition-property: var(--transition-props);
+  font-family: inherit;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3em;
+  animation: update-pulse 2s ease-in-out infinite;
+}
+
+@keyframes update-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 4px rgba(255, 193, 7, 0.4);
+  }
+  50% {
+    box-shadow: 0 0 12px rgba(255, 193, 7, 0.7);
+  }
+}
+
+.app-header .header-version.update-available:hover {
+  background: linear-gradient(
+    135deg,
+    rgba(255, 193, 7, 0.35),
+    rgba(255, 193, 7, 0.25)
+  );
+  border-color: rgba(255, 193, 7, 0.8);
+  color: var(--text-gold);
+  animation: none;
+}
+
+.app-header .header-version.update-available.updating {
+  background: rgba(255, 183, 77, 0.15);
+  border-color: rgba(255, 183, 77, 0.5);
+  color: var(--text-gold);
+  cursor: wait;
+}
 
 /* Header overlay quick controls */
 .header-overlay-controls {
@@ -726,7 +622,8 @@ select optgroup {
 
 .header-profile-dropdown {
   padding: 0.3em 1.8em 0.3em 0.5em;
-  background: var(--bg-elevated);
+  /* background-color only: the shorthand would drop the global select caret */
+  background-color: var(--bg-elevated);
   border: 1px solid rgba(80, 80, 90, 0.4);
   border-radius: var(--radius-md);
   color: var(--text-tertiary);
@@ -760,7 +657,8 @@ select optgroup {
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: all var(--transition-normal);
+  transition: var(--transition-normal);
+  transition-property: var(--transition-props);
 }
 
 .btn-header-overlay:hover:not(:disabled) {
@@ -784,12 +682,15 @@ select optgroup {
   cursor: not-allowed;
 }
 
-/* Auto-hide indicator badge (shown when overlays are auto-hidden) */
+/* Auto-hide indicator badge (shown when overlays are auto-hidden): as tall
+   as the buttons it sits between, at every size they take */
 .auto-hide-indicator {
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: 0.3em;
-  padding: 0.2em 0.5em;
+  height: 30px;
+  padding: 0 0.5em;
   font-size: 0.7em;
   font-weight: 600;
   text-transform: uppercase;
@@ -805,53 +706,17 @@ select optgroup {
   font-size: 0.85em;
 }
 
+/* The header buttons shrink at this width (see the status row rules) */
+@media (max-width: 53.125rem) {
+  .auto-hide-indicator {
+    height: 26px;
+    padding: 0 0.4em;
+    font-size: 0.65em;
+  }
+}
+
 /* Big entry point to the same modal on the Overlays tab: the header
    customize button's gold, at panel-button size */
-
-/* Profile unsaved hint (compact, in header nav row) */
-.header-unsaved-hint {
-  display: flex;
-  align-items: center;
-  flex-shrink: 0;
-  gap: 0.35em;
-  font-size: 0.75em;
-  color: var(--text-gold);
-  white-space: nowrap;
-  padding: 0.2em 0.5em;
-  border-radius: var(--radius-sm);
-  background: rgba(240, 173, 78, 0.06);
-}
-
-.header-unsaved-hint > i {
-  font-size: 0.9em;
-}
-
-
-.header-unsaved-save-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25em;
-  padding: 0.1em 0.5em;
-  margin-left: 0.25em;
-  background: rgba(240, 173, 78, 0.15);
-  border: 1px solid rgba(240, 173, 78, 0.35);
-  border-radius: var(--radius-sm);
-  color: var(--text-gold);
-  font-size: 1em;
-  cursor: pointer;
-  transition: all 0.15s ease;
-  line-height: 1;
-}
-
-.header-unsaved-save-btn:hover {
-  background: rgba(240, 173, 78, 0.25);
-  border-color: rgba(240, 173, 78, 0.5);
-  color: var(--text-gold);
-}
-
-.header-unsaved-save-btn i {
-  font-size: 0.85em;
-}
 
 a {
   font-weight: 500;
@@ -871,8 +736,9 @@ input,
 button {
   border-radius: var(--radius-lg);
   border: 1px solid transparent;
-  padding: 0.6vh 1.2vw;
-  font-size: clamp(0.7rem, 1.5vh, 1rem);
+  /* Text units, not vh/vw: controls grow with desktop text scaling, not window height */
+  padding: 0.4em 1.4em;
+  font-size: 1rem;
   font-weight: 500;
   font-family: inherit;
   color: var(--text-primary);
@@ -908,6 +774,25 @@ button:active {
   background-color: rgba(15, 15, 15, 0.4);
 }
 
+/* Pressed: every button dims the moment it is clicked, whatever its colors
+   (a filter, so it cannot fight a button's own transform or background) */
+button:active:not(:disabled),
+[role="button"]:active {
+  filter: brightness(0.85);
+}
+
+/* Keyboard focus. Text inputs keep their own border highlight (their `:focus`
+   rules outrank this), and rules further down can still opt out. */
+:focus-visible {
+  outline: 2px solid var(--swtor-blue);
+  outline-offset: 1px;
+}
+
+/* Focusable only so the keys scroll it: no ring around the whole log */
+.log-table-container:focus-visible {
+  outline: none;
+}
+
 /* ═══════════════════════════════════════════════════════════════════════════════
    3. BASE COMPONENTS - Buttons
    ═══════════════════════════════════════════════════════════════════════════════ */
@@ -926,7 +811,8 @@ button:active {
   background: var(--bg-light);
   color: var(--text-tertiary);
   cursor: pointer;
-  transition: all var(--transition-normal);
+  transition: var(--transition-normal);
+  transition-property: var(--transition-props);
 }
 
 .btn:hover:not(:disabled) {
@@ -1108,11 +994,14 @@ button:active {
   border-radius: var(--radius-xl);
   padding: 1em;
   border: 1px solid var(--border-accent);
+  /* The category grid picks its column count from this width, not the window's:
+     the docked settings panel takes a large share of the window */
+  container-type: inline-size;
 }
 
 .overlay-controls h3 {
   margin: 0 0 0.5vh 0;
-  font-size: clamp(0.9rem, 2vh, 1.2rem);
+  font-size: 1.2rem;
   flex-shrink: 0;
 }
 
@@ -1150,19 +1039,22 @@ button:active {
 
 .overlay-categories {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 1em;
   align-items: start;
 }
+/* A column needs about 16rem for the longest overlay name beside its gear */
+@container (min-width: 34rem) {
+  .overlay-categories { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 /* General + Encounter | Effects + PvP | Metrics: the three columns end up close in height */
-.overlay-category:nth-child(1) { grid-column: 1; grid-row: 1; }
-.overlay-category:nth-child(2) { grid-column: 1; grid-row: 2; }
-.overlay-category:nth-child(3) { grid-column: 2; grid-row: 1; }
-.overlay-category:nth-child(4) { grid-column: 3; grid-row: 1 / span 2; }
-.overlay-category:nth-child(5) { grid-column: 2; grid-row: 2; }
-@media (max-width: 1000px) {
-  .overlay-categories { grid-template-columns: minmax(0, 1fr); }
-  .overlay-category:nth-child(n) { grid-column: auto; grid-row: auto; }
+@container (min-width: 51rem) {
+  .overlay-categories { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .overlay-category:nth-child(1) { grid-column: 1; grid-row: 1; }
+  .overlay-category:nth-child(2) { grid-column: 1; grid-row: 2; }
+  .overlay-category:nth-child(3) { grid-column: 2; grid-row: 1; }
+  .overlay-category:nth-child(4) { grid-column: 3; grid-row: 1 / span 2; }
+  .overlay-category:nth-child(5) { grid-column: 2; grid-row: 2; }
 }
 
 /* Same card treatment as the history pages: a shade below the panel, neutral border */
@@ -1211,13 +1103,19 @@ button:active {
   display: flex;
   align-items: stretch;
   border-radius: var(--radius-sm);
-  transition: background 0.15s;
+  transition: background var(--transition-normal);
 }
 .overlay-toggle + .overlay-toggle {
   border-top: 1px solid var(--border-subtle);
 }
 .overlay-toggle:hover {
   background: rgba(74, 158, 255, 0.06);
+}
+/* The overlay the settings panel is showing */
+.overlay-toggle.editing,
+.overlay-toggle.editing:hover {
+  background: rgba(74, 158, 255, 0.26);
+  box-shadow: inset 0 0 0 1px rgba(74, 158, 255, 0.45);
 }
 
 .overlay-toggle .btn-overlay {
@@ -1232,15 +1130,18 @@ button:active {
   letter-spacing: 0.1px;
   text-transform: none;
   text-align: left;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
   background: none;
   border: none;
   border-radius: 0;
   box-shadow: inset 3px 0 0 transparent;
   color: var(--text-tertiary);
-  transition: color 0.15s, box-shadow 0.15s;
+  transition: color var(--transition-normal), box-shadow var(--transition-normal);
+}
+/* A long name wraps inside its own box, so the state dot is never pushed out */
+.overlay-btn-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 /* State dot */
 .overlay-toggle .btn-overlay::after {
@@ -1251,7 +1152,7 @@ button:active {
   height: 8px;
   border-radius: 50%;
   background: var(--border-medium);
-  transition: background 0.15s, box-shadow 0.15s;
+  transition: background var(--transition-normal), box-shadow var(--transition-normal);
 }
 .overlay-toggle .btn-overlay:hover:not(:disabled) {
   color: var(--text-secondary);
@@ -1297,7 +1198,7 @@ button:active {
   border-radius: 0;
   box-shadow: none;
   color: rgba(var(--fg-rgb), 0.28);
-  transition: color 0.15s;
+  transition: color var(--transition-normal);
 }
 .overlay-toggle .btn-overlay-gear.btn-active {
   color: rgba(var(--fg-rgb), 0.4);
@@ -1309,7 +1210,7 @@ button:active {
   box-shadow: none;
 }
 .overlay-toggle .btn-overlay-gear i {
-  transition: transform 0.2s ease;
+  transition: transform var(--transition-normal);
 }
 .overlay-toggle .btn-overlay-gear:hover:not(:disabled) i,
 .overlay-toggle .btn-overlay-gear.open i {
@@ -1331,7 +1232,8 @@ button:active {
     var(--btn-bottom) 100%
   );
   border: 1px solid rgba(80, 80, 90, 0.4);
-  transition: all 0.2s ease;
+  transition: var(--transition-normal);
+  transition-property: var(--transition-props);
 }
 
 /* Lock button - locked state (neutral) */
@@ -1367,7 +1269,7 @@ button:active {
     rgba(140, 100, 40, 0.2) 100%
   );
   border-color: #b89040;
-  color: var(--lt-yellow, #d4a850);
+  color: var(--text-yellow);
   box-shadow: 0 0 12px rgba(180, 140, 60, 0.2);
 }
 
@@ -1433,7 +1335,7 @@ button:active {
   border-top: 1px solid var(--border-subtle);
   padding: 0.4em 2vw;
   box-sizing: border-box;
-  transition: padding 0.2s;
+  transition: padding var(--transition-normal);
 }
 
 .session-dashboard-bar.collapsed {
@@ -1546,7 +1448,7 @@ button:active {
   opacity: 0.7;
   font-size: 1em;
   cursor: pointer;
-  transition: opacity 0.15s, color 0.15s, background 0.15s;
+  transition: opacity var(--transition-normal), color var(--transition-normal), background var(--transition-normal);
 }
 .session-status-action:hover {
   opacity: 1;
@@ -1576,7 +1478,7 @@ button:active {
   background: rgba(95, 217, 142, 0.08);
   border: 1px solid rgba(95, 217, 142, 0.25);
   cursor: pointer;
-  transition: background 0.15s, border-color 0.15s;
+  transition: background var(--transition-normal), border-color var(--transition-normal);
 }
 .session-status-resume:hover {
   background: var(--color-success-bg);
@@ -1705,7 +1607,7 @@ button:active {
   border: 1px solid var(--color-error-border);
   border-radius: var(--radius-md);
   color: var(--color-error);
-  font-size: clamp(0.75rem, 1.5vh, 0.9rem);
+  font-size: 0.9rem;
   line-height: 1.4;
 }
 
@@ -1727,7 +1629,8 @@ button:active {
   border-radius: var(--radius-md);
   color: var(--text-secondary);
   cursor: pointer;
-  transition: all 0.2s;
+  transition: var(--transition-normal);
+  transition-property: var(--transition-props);
 }
 
 .btn-session-upload:hover {
@@ -1764,7 +1667,8 @@ button:active {
   border-radius: var(--radius-sm);
   padding: 0.3em 0.5em;
   cursor: pointer;
-  transition: all 0.2s;
+  transition: var(--transition-normal);
+  transition-property: var(--transition-props);
 }
 
 .btn-session-upload-result:hover {
@@ -1868,7 +1772,7 @@ button:active {
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 1000;
+  z-index: var(--z-overlay);
 }
 
 /* Floating settings panel wrapper — no backdrop, clicks pass through */
@@ -1880,7 +1784,7 @@ button:active {
   top: 0;
   right: 0;
   bottom: 0;
-  z-index: 1000;
+  z-index: var(--z-overlay);
   width: var(--side-drawer-w);
   background: var(--gradient-panel);
   border-left: 1px solid var(--blue-alpha-20);
@@ -1941,6 +1845,7 @@ button:active {
    under "Segments are flat until hovered"), sharing the width equally */
 .settings-top-tabs {
   margin: 0.75em 0;
+  flex-shrink: 0;
 }
 .settings-top-tabs .tab-btn {
   flex: 1;
@@ -1949,12 +1854,12 @@ button:active {
   font-size: 0.9em;
 }
 .overlay-select-row {
-  margin-bottom: 0.25em;
+  margin-bottom: 0.5em;
+  flex-shrink: 0;
 }
 .overlay-select-row select {
   flex: 1;
   min-width: 0;
-  font-weight: 600;
   color: var(--swtor-blue);
   border-color: var(--swtor-blue-dim);
 }
@@ -2078,7 +1983,7 @@ button:active {
 .collapsible-summary::before {
   content: "▶";
   font-size: 0.7em;
-  transition: transform 0.2s;
+  transition: transform var(--transition-normal);
 }
 
 details[open] .collapsible-summary::before {
@@ -2089,15 +1994,140 @@ details[open] .collapsible-summary::before {
   color: var(--text-secondary);
 }
 
-/* Signal-controlled collapsible (metrics-global) — uses .open class instead of details[open] */
-.metrics-global > .collapsible-summary::before {
-  content: "▶";
-  font-size: 0.7em;
-  transition: transform 0.2s;
+/* Per-overlay override of a global option: the option's own row, then a reset
+   button. Rows following Global are muted until edited */
+.override-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4em;
 }
 
-.metrics-global.open > .collapsible-summary::before {
-  transform: rotate(90deg);
+.override-row > :first-child {
+  flex: 1;
+  min-width: 0;
+  transition: opacity var(--transition-normal);
+}
+
+.override-row:not(.custom) > :first-child {
+  opacity: 0.6;
+}
+
+.override-row:not(.custom):hover > :first-child {
+  opacity: 0.85;
+}
+
+.override-row.custom > :first-child {
+  color: var(--text-primary);
+}
+
+.override-reset {
+  flex: 0 0 auto;
+  width: 1.8em;
+  height: 1.8em;
+  min-width: 0;
+  padding: 0;
+  background: none;
+  border: none;
+  box-shadow: none;
+  color: var(--text-accent);
+  font-size: 0.85em;
+  cursor: pointer;
+}
+
+.override-reset:hover:not(:disabled) {
+  background: none;
+  color: var(--swtor-blue-bright);
+}
+
+/* Keeps its slot so rows stay aligned */
+.override-reset:disabled {
+  visibility: hidden;
+}
+
+.placeholder-group,
+.override-group {
+  margin: 0.75em 0 0.25em;
+  font-size: 0.72em;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-heading);
+}
+
+/* Inline text link inside a hint */
+.link-btn {
+  display: inline;
+  min-width: 0;
+  height: auto;
+  padding: 0;
+  background: none;
+  border: none;
+  box-shadow: none;
+  color: var(--text-accent);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.link-btn:hover {
+  background: none;
+  color: var(--swtor-blue-bright);
+}
+
+/* ─── Overlay settings panel: the editors' surfaces ───────────────────────────
+   Drawer layer, rounded cards one step above it, inputs as darker wells */
+.settings-panel {
+  background: var(--bg-drawer);
+}
+
+/* Help text sits on cards here: a step brighter than the global hint */
+.settings-panel .hint {
+  color: var(--text-tertiary);
+}
+
+.settings-panel .settings-section {
+  background: var(--bg-card);
+  border-color: var(--border-light);
+  border-radius: var(--radius-xl);
+}
+
+/* A section's title is the card header strip, as .form-card-header */
+.settings-panel .settings-section > h4:first-child {
+  margin: -0.75em -0.75em 0.75em;
+  padding: var(--space-sm) var(--space-md);
+  background: var(--bg-card-header);
+  border-bottom: 1px solid var(--border-light);
+  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.settings-panel .settings-section > .collapsible {
+  margin: 0;
+}
+
+.settings-panel .settings-section > .collapsible > .collapsible-summary {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.settings-panel .setting-row :is(select, input.template-input) {
+  height: 30px;
+  box-sizing: border-box;
+  padding: 0 0.6em;
+  background: var(--bg-card-input);
+  border-radius: var(--radius-md);
+}
+
+.settings-panel .setting-row select {
+  padding-right: 2em;
+  background: var(--bg-card-input) var(--select-caret) no-repeat right 0.5em center;
+}
+
+.settings-panel .setting-row input.slider-value-input,
+.settings-panel .slider-step {
+  background-color: var(--bg-card-input);
 }
 
 .collapsible-content {
@@ -2118,7 +2148,7 @@ details[open] .collapsible-summary::before {
 }
 
 .setting-row input[type="number"] {
-  width: 60px;
+  width: 3.75rem;
   text-align: center;
   padding: 0.3em;
   flex-shrink: 0;
@@ -2136,7 +2166,7 @@ details[open] .collapsible-summary::before {
 }
 
 .setting-row input.slider-value-input {
-  width: 42px;
+  width: 2.625rem;
   text-align: center;
   padding: 0.3em 0.3em;
   border: 1px solid var(--border-medium);
@@ -2210,13 +2240,49 @@ details[open] .collapsible-summary::before {
 }
 
 /* Dropdowns in settings rows share one look (no per-tab class needed) */
-.setting-row select {
+.setting-row select,
+.setting-row input.template-input {
   padding: var(--space-xs) 0.5em;
   background: var(--bg-input);
   border: 1px solid var(--border-medium);
   border-radius: var(--radius-sm);
   color: var(--text-primary);
   font-size: 0.9em;
+}
+
+.setting-row input.template-input {
+  min-width: 0;
+  flex: 1;
+  font-family: var(--font-mono, monospace);
+}
+
+/* Placeholder reference: one row per placeholder, name then meaning */
+.placeholder-list {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.2em 0.75em;
+  align-items: baseline;
+  font-size: 0.8em;
+}
+
+.placeholder-name {
+  justify-self: start;
+  padding: 0.05em 0.4em;
+  background: var(--bg-input);
+  border: 1px solid var(--border-medium);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  font-family: var(--font-mono, monospace);
+  font-size: 1em;
+  cursor: pointer;
+}
+
+.placeholder-name:hover {
+  border-color: var(--text-muted);
+}
+
+.placeholder-description {
+  color: var(--text-muted);
 }
 
 /* Unit column: fixed width on every value row, empty or not, so number
@@ -2292,14 +2358,14 @@ details[open] .collapsible-summary::before {
 }
 
 .hint-warning {
-  color: var(--lt-yellow, #b89940);
+  color: var(--text-yellow);
   display: flex;
   align-items: center;
   gap: 0.5em;
 }
 
 .hint-warning i {
-  color: var(--lt-yellow, #d9a940);
+  color: var(--text-yellow);
 }
 
 /* Hotkey settings */
@@ -2326,14 +2392,6 @@ details[open] .collapsible-summary::before {
   cursor: pointer;
   user-select: none;
   min-height: 2.2em;
-}
-
-/* Light mode: settings fields are white wells, not the dark-tinted recess */
-:root[data-theme="light"] .settings-page input:is([type="text"], [type="password"], :not([type])),
-:root[data-theme="light"] .hotkey-input:not(.hotkey-input--capturing),
-:root[data-theme="light"] .directory-display {
-  background: var(--bg-input);
-  border: 1px solid var(--border-medium);
 }
 
 .hotkey-input:focus {
@@ -2381,7 +2439,8 @@ details[open] .collapsible-summary::before {
   font-size: 0.9em;
   line-height: 1;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: var(--transition-normal);
+  transition-property: var(--transition-props);
 }
 
 .hotkey-clear:hover {
@@ -2489,6 +2548,21 @@ details[open] .collapsible-summary::before {
   flex-shrink: 0;
 }
 
+/* Unsaved style edits: the footer turns into a notice bar */
+.settings-footer.unsaved {
+  flex-wrap: wrap;
+  padding: 0.75em 1em;
+  border: 1px solid rgba(240, 173, 78, 0.45);
+  border-radius: var(--radius-md);
+  background: rgba(240, 173, 78, 0.08);
+}
+
+.settings-footer-note {
+  flex: 1 1 100%;
+  font-weight: 600;
+  color: var(--text-gold);
+}
+
 .btn-save {
   min-width: 120px;
   background: var(--color-success-bg);
@@ -2539,14 +2613,16 @@ details[open] .collapsible-summary::before {
 }
 
 .save-status {
+  /* Lights up green, then settles */
+  animation: saved-flash 0.6s ease-out;
   font-size: 0.85em;
-  color: var(--lt-green, #4a4);
+  color: var(--text-green);
   padding: 0.2em 0.5em;
   border-radius: var(--radius-md);
 }
 
 .save-status.error {
-  color: var(--lt-red, #c44);
+  color: var(--text-red);
   background: rgba(200, 60, 60, 0.1);
 }
 
@@ -2612,7 +2688,7 @@ details[open] .collapsible-summary::before {
   gap: 0.5em;
   margin-top: 0.5em;
   font-size: 0.85em;
-  color: var(--lt-green, #4a4);
+  color: var(--text-green);
 }
 
 /* ─────────────────────────────────────────────────────────────────────────────
@@ -2790,6 +2866,7 @@ details[open] .collapsible-summary::before {
 }
 
 .profile-status {
+  animation: saved-flash 0.6s ease-out;
   margin: 0.4em 0 0;
   padding: 0.3em 0.6em;
   background: var(--color-success-bg);
@@ -2805,25 +2882,6 @@ details[open] .collapsible-summary::before {
   grid-template-columns: 3.5em 1fr;
   align-items: center;
   gap: 0.35em 0.5em;
-  margin-top: 0.75em;
-  padding-top: 0.75em;
-  border-top: 1px solid var(--border-subtle);
-}
-
-.role-defaults-header,
-.role-defaults-section > .hint {
-  grid-column: 1 / -1;
-}
-
-.role-defaults-header {
-  font-size: 0.85em;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-
-.role-defaults-section > .hint {
-  margin: -0.2em 0 0.2em;
-  padding: 0;
 }
 
 /* Rows flatten into the section grid so labels and selects align in columns */
@@ -2839,10 +2897,10 @@ details[open] .collapsible-summary::before {
 .role-default-select {
   height: 2em;
   padding: 0 0.4em;
-  background: var(--bg-input);
+  background-color: var(--bg-card-input);
   color: var(--text-primary);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-medium);
+  border-radius: var(--radius-md);
   font-size: 0.8em;
   cursor: pointer;
 }
@@ -2870,7 +2928,7 @@ details[open] .collapsible-summary::before {
   font-size: 0.8em;
   color: var(--text-muted);
   white-space: nowrap;
-  transition: color 0.2s;
+  transition: color var(--transition-normal);
 }
 
 .toggle-switch-label:hover .toggle-text {
@@ -2901,7 +2959,8 @@ details[open] .collapsible-summary::before {
   border: 1px solid var(--border-strong);
   border-radius: 9px;
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: var(--transition-normal);
+  transition-property: var(--transition-props);
 }
 
 .toggle-slider::before {
@@ -2913,7 +2972,8 @@ details[open] .collapsible-summary::before {
   bottom: 2px;
   background: #888;
   border-radius: 50%;
-  transition: all 0.2s ease;
+  transition: var(--transition-normal);
+  transition-property: var(--transition-props);
 }
 
 /* Checked state */
@@ -2955,7 +3015,7 @@ details[open] .collapsible-summary::before {
    ───────────────────────────────────────────────────────────────────────────── */
 
 .file-browser-drawer {
-  width: min(620px, 92vw);
+  width: min(38.75rem, 92vw);
   padding: 0;
 }
 
@@ -2996,6 +3056,30 @@ details[open] .collapsible-summary::before {
   border-radius: 4px;
   color: var(--text-primary);
   font-size: 0.9em;
+}
+
+.file-browser-search-wrap {
+  position: relative;
+}
+
+.file-browser-search-wrap .file-browser-search {
+  padding-right: 2em;
+}
+
+.file-browser-search-clear {
+  position: absolute;
+  top: 50%;
+  right: 0.4em;
+  transform: translateY(-50%);
+  padding: 0.1em 0.35em;
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.file-browser-search-clear:hover {
+  color: var(--text-primary);
 }
 
 .file-browser-search:focus {
@@ -3048,12 +3132,13 @@ details[open] .collapsible-summary::before {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 0.75em 1em;
+  padding: calc(0.75em * var(--row-k)) 1em;
   border-radius: var(--radius-lg);
   margin-bottom: 0.25em;
   background: rgba(0, 0, 0, calc(0.2 * var(--recess-k)));
   border: 1px solid transparent;
-  transition: all var(--transition-normal);
+  transition: var(--transition-normal);
+  transition-property: var(--transition-props);
 }
 
 .file-item:hover {
@@ -3112,6 +3197,16 @@ details[open] .collapsible-summary::before {
   color: var(--text-muted);
 }
 
+.file-item .file-dc {
+  margin-left: 6px;
+  padding: 0 5px;
+  border: 1px solid rgba(220, 160, 40, 0.35);
+  border-radius: 3px;
+  font-size: 0.85em;
+  font-weight: 600;
+  color: var(--text-gold);
+}
+
 .file-item .btn-open {
   padding: 0.4em 0.8em;
   font-size: 0.8em;
@@ -3123,7 +3218,8 @@ details[open] .collapsible-summary::before {
   color: var(--swtor-blue);
   border-radius: var(--radius-md);
   cursor: pointer;
-  transition: all var(--transition-normal);
+  transition: var(--transition-normal);
+  transition-property: var(--transition-props);
   flex-shrink: 0;
 }
 
@@ -3154,7 +3250,8 @@ details[open] .collapsible-summary::before {
   color: var(--text-heading);
   border-radius: var(--radius-md);
   cursor: pointer;
-  transition: all var(--transition-normal);
+  transition: var(--transition-normal);
+  transition-property: var(--transition-props);
 }
 
 .file-item .btn-upload:hover:not(:disabled) {
@@ -3261,6 +3358,12 @@ details[open] .collapsible-summary::before {
   color: var(--color-success);
 }
 
+.file-areas .area-tag.diff-pvp {
+  background: rgba(74, 158, 255, 0.12);
+  border-color: rgba(74, 158, 255, 0.45);
+  color: var(--swtor-blue-bright);
+}
+
 .file-areas .area-tag.diff-fp {
   background: rgba(80, 140, 220, 0.2);
   border-color: rgba(80, 140, 220, 0.4);
@@ -3291,7 +3394,7 @@ details[open] .collapsible-summary::before {
   background: var(--gradient-panel);
   border-radius: var(--radius-xl);
   width: 90vw;
-  max-width: 500px;
+  max-width: 760px;
   max-height: 70vh;
   display: flex;
   flex-direction: column;
@@ -3341,6 +3444,27 @@ details[open] .collapsible-summary::before {
   text-align: left;
 }
 
+.changelog-content details {
+  border-bottom: 1px solid var(--blue-alpha-15);
+}
+
+.changelog-content summary {
+  padding: 0.6em 0;
+  font-size: 1.15em;
+  font-weight: 600;
+  color: var(--swtor-gold);
+  cursor: pointer;
+  user-select: none;
+}
+
+.changelog-content summary:hover {
+  color: var(--text-primary);
+}
+
+.changelog-content details[open] {
+  padding-bottom: 0.75em;
+}
+
 .changelog-content h2 {
   font-size: 1.1em;
   color: var(--swtor-blue);
@@ -3366,6 +3490,25 @@ details[open] .collapsible-summary::before {
 
 .changelog-content p {
   margin: 0.5em 0;
+}
+
+.changelog-content table {
+  width: 100%;
+  margin: 0.5em 0;
+  border-collapse: collapse;
+}
+
+.changelog-content th,
+.changelog-content td {
+  padding: 0.4em 0.6em;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.changelog-content th {
+  color: var(--text-secondary);
+  font-weight: 600;
 }
 
 .changelog-content hr {
@@ -3402,7 +3545,8 @@ details[open] .collapsible-summary::before {
   border-radius: var(--radius-md);
   cursor: pointer;
   font-weight: 600;
-  transition: all var(--transition-normal);
+  transition: var(--transition-normal);
+  transition-property: var(--transition-props);
 }
 
 .changelog-footer .btn-primary:hover {
@@ -3642,8 +3786,8 @@ a.contributor-name:hover {
   padding: 4px 8px;
   border-radius: 4px;
   transition:
-    color 0.15s,
-    background 0.15s;
+    color var(--transition-normal),
+    background var(--transition-normal);
 }
 
 .parsely-upload-btn:hover {
@@ -3691,7 +3835,7 @@ a.contributor-name:hover {
 .sortable-header {
   cursor: pointer;
   user-select: none;
-  transition: background-color 0.15s ease;
+  transition: background-color var(--transition-normal);
   white-space: nowrap;
 }
 
@@ -3816,7 +3960,7 @@ a.contributor-name:hover {
 }
 
 .section-count {
-  color: #6688aa;
+  color: var(--text-muted);
   font-size: 0.85em;
   margin-left: 0.25em;
 }
@@ -3849,7 +3993,8 @@ a.contributor-name:hover {
   cursor: pointer;
   font-size: 0.8em;
   font-weight: 500;
-  transition: all 0.2s;
+  transition: var(--transition-normal);
+  transition-property: var(--transition-props);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -3886,21 +4031,12 @@ a.contributor-name:hover {
   font-size: 0.95em;
 }
 
-/* Header tabs only (the editors' tab strips share the class): roomier */
-/* Room left for the pills once the brand, version block and row padding are
-   taken out of the window width. Full-size pills need about 700px of it; below
-   that they scale down smoothly so a long active name never wraps the row. */
-.header-nav {
-  --nav-room: calc(96vw - 490px);
-}
+/* Header tabs only (the editors' tab strips share the class): roomier.
+   Text never shrinks to fit; the container queries below trade padding,
+   then labels, for room instead */
 .header-tabs .tab-btn {
-  padding: 0.4em clamp(0.7em, calc(var(--nav-room) / 25), 1.75em);
-  font-size: clamp(0.8em, calc(var(--nav-room) / 44), 1em);
-}
-/* Log files: a pill like the others, a little narrower */
-.header-nav .header-files-btn {
-  padding: 0.4em clamp(0.6em, calc(var(--nav-room) / 48), 0.9em);
-  font-size: clamp(0.8em, calc(var(--nav-room) / 44), 1em);
+  padding: 0.4em 1.75em;
+  font-size: 1em;
 }
 .header-tabs {
   gap: 3px;
@@ -3959,8 +4095,7 @@ a.contributor-name:hover {
 }
 
 .header-tabs .tab-btn > i,
-.header-tabs .nav-menu-caret,
-.header-nav .header-files-btn {
+.header-tabs .nav-menu-caret {
   flex-shrink: 0;
 }
 
@@ -4060,33 +4195,34 @@ a.contributor-name:hover {
 
 /* ── Header tabs responsive ────────────────────────────────── */
 
-/* Compress overlay controls at narrower widths */
-@media (max-width: 1100px) {
-  .header-overlay-controls {
-    gap: 0.25em;
-  }
-  /* Chip keeps its dot and action; the word goes */
-  .session-status-chip .session-status-label {
+/* Breakpoints are the header row's own content width in em, so they scale with
+   the text (desktop "Large Text", WebKitGTK text zoom or page zoom alike).
+   Nav widths at 1em: roomy pills ~71em, compact ~53em, inactive labels
+   hidden ~29em (measured with a Settings pill, less that pill's estimated
+   width); the brand takes up to ~10.6em, the meta block ~5.6em (files and
+   settings buttons) or ~11em with the short update button, plus 1.5em of grid
+   gaps. An available update takes the second, wider set of breakpoints. */
+
+@container header-bar (max-width: 104em) {
+  .app-header .header-version .update-long {
     display: none;
-  }
-  /* Brand keeps logo and version; the link icons go, and the pills get that room back */
-  .app-header .header-links {
-    display: none;
-  }
-  .header-nav {
-    --nav-room: calc(96vw - 405px);
-  }
-  /* Shorten unsaved hint text */
-  .header-unsaved-hint {
-    font-size: 0.6em;
   }
 }
 
-/* Below ~1300px the labels would start to ellipsize. Before that happens,
-   pills that are not the open view drop to icon + caret (their tooltip and
-   the menu still name them) and the update button shortens, so the open
-   view's name is always whole. */
-@media (max-width: 1300px) {
+@container header-bar (max-width: 85em) {
+  .header-tabs .tab-btn {
+    padding: 0.4em 0.7em;
+  }
+}
+@container header-bar (max-width: 91em) {
+  .header-bar:has(.update-available) .header-tabs .tab-btn {
+    padding: 0.4em 0.7em;
+  }
+}
+
+/* Pills that are not the open view drop to icon + caret (their tooltip and
+   the menu still name them), so the open view's name stays whole */
+@container header-bar (max-width: 67em) {
   .header-tabs .tab-btn:not(.active) .tab-label {
     display: none;
   }
@@ -4096,27 +4232,48 @@ a.contributor-name:hover {
   .header-tabs .tab-btn:not(.active) .nav-menu-caret {
     margin-left: 0.1em;
   }
+}
+@container header-bar (max-width: 72em) {
+  .header-bar:has(.update-available) .header-tabs .tab-btn:not(.active) .tab-label {
+    display: none;
+  }
+  .header-bar:has(.update-available) .header-tabs .tab-btn:not(.active) > i {
+    font-size: 1.2em;
+  }
+  .header-bar:has(.update-available) .header-tabs .tab-btn:not(.active) .nav-menu-caret {
+    margin-left: 0.1em;
+  }
+}
 
-  /* Status row: the alacrity pill keeps its value, the unit goes */
+@container header-bar (max-width: 50em) {
+  .header-tabs .tab-label {
+    display: none;
+  }
+}
+@container header-bar (max-width: 55em) {
+  .header-bar:has(.update-available) .header-tabs .tab-label {
+    display: none;
+  }
+}
+
+/* Status row: compress overlay controls, then shorten the chip and alacrity pill */
+@container status-row (max-width: 78em) {
   .alac-menu .btn-session-settings .unit {
     display: none;
   }
 }
 
-/* Seven labelled tabs beside the overlay controls need ~1500px: step the
-   size down first, then drop the labels (every tab keeps its icon and a title) */
-
-@media (max-width: 1050px) {
-  .tab-btn .tab-label {
-    display: none;
+@container status-row (max-width: 66em) {
+  .header-overlay-controls {
+    gap: 0.25em;
   }
-  .header-tabs .tab-btn {
-    padding: 0.4em 0.7em;
+  .session-status-chip .session-status-label {
+    display: none;
   }
 }
 
 /* Small: compress the overlay controls too */
-@media (max-width: 850px) {
+@media (max-width: 53.125rem) {
   .tab-btn {
     padding: 0.35em 0.6em;
   }
@@ -4133,10 +4290,6 @@ a.contributor-name:hover {
   .header-controls-divider {
     height: 16px;
   }
-  /* Hide unsaved hint */
-  .header-unsaved-hint {
-    display: none;
-  }
 }
 
 /* Timer/Effect editor form layouts - inline variant */
@@ -4147,7 +4300,7 @@ a.contributor-name:hover {
 }
 
 .effect-editor-panel .form-row label {
-  width: 100px;
+  width: 6.25rem;
   flex-shrink: 0;
 }
 
@@ -4166,7 +4319,7 @@ a.contributor-name:hover {
 
 /* Form field number inputs */
 .effect-editor-panel .form-field input[type="number"] {
-  width: 70px;
+  width: 4.375rem;
   flex: none;
 }
 
@@ -4373,29 +4526,6 @@ a.contributor-name:hover {
   padding: 0.4em 0.5em;
 }
 
-/* Light theme: the dark translucent fills above read as muddy grey on pale
-   cards, so each box gets a faint tint of its own accent instead */
-:root[data-theme="light"] .condition-simple {
-  background: rgba(var(--fg-rgb), 0.025);
-  border-color: var(--border-light);
-}
-
-:root[data-theme="light"] .composite-trigger,
-:root[data-theme="light"] .composite-condition--any-of {
-  background: rgba(31, 111, 209, 0.04);
-  border-color: rgba(31, 111, 209, 0.25);
-}
-
-:root[data-theme="light"] .composite-condition--all-of {
-  background: rgba(26, 127, 69, 0.04);
-  border-color: rgba(26, 127, 69, 0.28);
-}
-
-:root[data-theme="light"] .condition-not {
-  background: rgba(180, 35, 24, 0.04);
-  border-color: rgba(180, 35, 24, 0.25);
-}
-
 .condition-simple-fields {
   display: flex;
   flex-wrap: wrap;
@@ -4410,7 +4540,7 @@ a.contributor-name:hover {
   color: var(--text-tertiary);
   text-transform: uppercase;
   letter-spacing: 0.3px;
-  width: 55px;
+  width: 3.4375rem;
   flex-shrink: 0;
 }
 
@@ -4470,9 +4600,20 @@ a.contributor-name:hover {
   max-width: 22em;
 }
 
-.effect-filter-bar select {
+.effect-editor-panel .effect-filter-bar select {
+  flex: 0 1 auto;
   min-width: 0;
-  max-width: 14em;
+  max-width: 16em;
+}
+
+/* Narrowing the list, like a picked multi-select */
+.effect-editor-panel .effect-filter-bar select.active {
+  border-color: var(--swtor-blue-bright);
+  color: var(--swtor-blue-bright);
+}
+
+.effect-filter-bar .history-toggle {
+  white-space: nowrap;
 }
 
 /* Encounter editor tab header: groups wrap onto new lines instead of
@@ -4497,10 +4638,9 @@ a.contributor-name:hover {
   background: var(--blue-alpha-10);
 }
 
-.filter-pills .seg.origin-seg .origin-badge {
-  width: 15px;
-  height: 15px;
-  font-size: 10px;
+/* Built-in has no dot in the rows, so none in its filter segment */
+.filter-pills .seg.origin-seg .origin-badge.builtin {
+  display: none;
 }
 
 
@@ -4519,6 +4659,12 @@ a.contributor-name:hover {
   color: var(--swtor-blue);
 }
 
+/* The list's count, opening the bulk menu; lit while filters narrow the list */
+.bulk-trigger.filtered {
+  color: var(--swtor-blue-bright);
+  border-color: var(--swtor-blue-bright);
+}
+
 .effect-count {
   color: var(--text-muted);
   font-size: 0.85em;
@@ -4530,9 +4676,347 @@ a.contributor-name:hover {
   margin-bottom: 0.75em;
 }
 
-.effect-list {
+/* ─── Definition lists (effects, timers, phases, counters, challenges, entities) ─
+   Column names above, rows scrolling below */
+.def-table {
   flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  /* Columns drop by the table's own width: the drawer narrows it, not the window */
+  container-type: inline-size;
+}
+
+.def-list {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+/* One grid shared by the column header and every row; each list sets its
+   own columns (px, not em: the header's font is smaller than a row's) */
+.def-row,
+.list-item-header.def-row {
+  display: grid;
+  align-items: center;
+  column-gap: var(--space-md);
+  text-align: left;
+}
+
+.def-row > * {
+  min-width: 0;
+}
+
+.def-row .col-name {
+  display: flex;
+  align-items: center;
+}
+
+.list-item.expanded > .list-item-header .def-name {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+/* Secondary columns: quieter than the name */
+.def-row .col-dim {
+  font-size: 0.85em;
+  color: var(--text-secondary);
+}
+
+.def-row .col-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.def-row .col-tags {
+  display: flex;
+  gap: var(--space-xs);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.def-row .col-tags > .tag {
+  flex-shrink: 0;
+}
+
+/* Row has a note: hover for the text */
+.def-note {
+  flex-shrink: 0;
+  margin-left: 0.5em;
+  font-size: 0.8em;
+  color: var(--text-muted);
+}
+
+.def-row:hover .def-note {
+  color: var(--text-secondary);
+}
+
+.def-row .col-id {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.8em;
+  color: var(--text-muted);
+}
+
+.def-list-head .col-id {
+  font: inherit;
+  color: inherit;
+}
+
+.def-row-toggles {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+/* Audio off is the norm: its toggle only shows on the row under the pointer */
+.row-toggle-quiet {
+  opacity: 0;
+}
+
+.def-row:hover .row-toggle-quiet {
+  opacity: 1;
+}
+
+/* Column names: a fixed strip above the scrolling rows, so no row can show
+   around it. The gutter, side border and padding match the rows' so the
+   columns line up */
+.def-list-head {
+  flex-shrink: 0;
+  overflow-y: hidden;
+  scrollbar-gutter: stable;
+  margin-bottom: var(--space-xs);
+  padding: 6px var(--space-sm);
+  border: 1px solid transparent;
+  border-bottom: 1px solid var(--border-subtle);
+  background: none;
+  color: var(--text-tertiary);
+  font-size: 0.95em;
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.def-list-head > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Column names sort by their column; the sorted one is lit with its arrow */
+.def-list-head .sortable {
+  cursor: pointer;
+  user-select: none;
+}
+
+.def-list-head .sortable:hover,
+.def-list-head .sortable.active {
+  color: var(--text-primary);
+}
+
+.def-list-head .sortable > i {
+  margin-left: 0.4em;
+}
+
+.def-list-head :is(.col-dim, .col-discipline) {
+  display: block;
+  font-size: inherit;
+  color: inherit;
+}
+
+/* ─── Effects: icon | name | discipline | source → target | overlays | origin | toggles */
+.effect-cols {
+  grid-template-columns:
+    22px minmax(128px, 2.2fr) minmax(84px, 1.1fr) minmax(104px, 1fr)
+    minmax(96px, 1.6fr) 8px 56px;
+}
+
+.def-row .col-discipline {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 0.85em;
+  color: var(--text-secondary);
+}
+
+.discipline-icon {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.def-row .col-discipline > .truncate {
+  margin-left: 2px;
+}
+
+/* ─── Timers: icon | name | id | trigger | overlays | origin | toggles */
+.timer-cols {
+  grid-template-columns:
+    22px minmax(120px, 2fr) minmax(88px, 1.4fr) minmax(96px, 1.1fr)
+    minmax(88px, 1.3fr) 8px 132px;
+}
+
+/* ─── Phases: name | starts on | ends on | origin */
+.phase-cols {
+  grid-template-columns: minmax(120px, 2fr) minmax(96px, 1.2fr) minmax(96px, 1.2fr) 8px;
+}
+
+/* ─── Counters: name | counts on | decrements on | resets on | origin */
+.counter-cols {
+  grid-template-columns:
+    minmax(120px, 2fr) minmax(96px, 1.2fr) minmax(96px, 1.2fr)
+    minmax(96px, 1.2fr) 8px;
+}
+
+/* ─── Challenges: name | metric | conditions | origin | toggle */
+.challenge-cols {
+  grid-template-columns: minmax(120px, 2fr) minmax(96px, 1.2fr) minmax(96px, 1.6fr) 8px 26px;
+}
+
+/* ─── Entities: name | flags | npc ids */
+.entity-cols {
+  grid-template-columns: minmax(120px, 1.6fr) minmax(120px, 2fr) 64px;
+}
+
+/* Narrow lists drop their least telling columns: .col-drop-1 first */
+@container (max-width: 760px) {
+  .def-row .col-drop-1 {
+    display: none;
+  }
+
+  .effect-cols {
+    grid-template-columns: 22px minmax(128px, 2.2fr) minmax(84px, 1.1fr) minmax(96px, 1.6fr) 8px 56px;
+  }
+
+  .timer-cols {
+    grid-template-columns: 22px minmax(120px, 2fr) minmax(88px, 1.4fr) minmax(88px, 1.3fr) 8px 132px;
+  }
+
+  .counter-cols {
+    grid-template-columns: minmax(120px, 2fr) minmax(96px, 1.2fr) minmax(96px, 1.2fr) 8px;
+  }
+}
+
+@container (max-width: 560px) {
+  .def-row .col-drop-2 {
+    display: none;
+  }
+
+  .effect-cols {
+    grid-template-columns: 22px minmax(128px, 2.2fr) minmax(96px, 1.6fr) 8px 56px;
+  }
+
+  .timer-cols {
+    grid-template-columns: 22px minmax(120px, 2fr) minmax(88px, 1.3fr) 8px 132px;
+  }
+
+  .phase-cols {
+    grid-template-columns: minmax(120px, 2fr) minmax(96px, 1.2fr) 8px;
+  }
+
+  .counter-cols {
+    grid-template-columns: minmax(120px, 2fr) minmax(96px, 1.2fr) 8px;
+  }
+
+  .challenge-cols {
+    grid-template-columns: minmax(120px, 2fr) minmax(96px, 1.2fr) 8px 26px;
+  }
+}
+
+/* ─── Log limits help popup (encounter editor) ──────────────────────────────── */
+.log-limits {
+  width: 640px;
+  text-align: left;
+}
+
+/* Opens the popup. Highlighted until it has been opened once, then an
+   ordinary toolbar button */
+.log-limits-btn.unread {
+  color: var(--swtor-blue-bright);
+  border-color: var(--swtor-blue-bright);
+  background: var(--blue-alpha-10);
+  font-weight: 600;
+}
+
+.log-limits-body {
+  max-height: 70vh;
+  overflow-y: auto;
+  padding-right: var(--space-sm);
+  color: var(--text-secondary);
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
+.log-limits-body h4 {
+  margin: 1.1em 0 0.4em;
+  color: var(--text-primary);
+  font-size: 0.95rem;
+}
+
+.log-limits-body p {
+  margin: 0 0 0.6em;
+}
+
+.log-limits-body :is(ol, ul) {
+  margin: 0 0 0.6em;
+  padding-left: 1.4em;
+}
+
+.log-limits-body li {
+  margin-bottom: 0.45em;
+}
+
+.log-limits-body strong {
+  color: var(--text-primary);
+}
+
+.log-limits-examples {
+  color: var(--text-muted);
+}
+
+/* ─── Effect import preview modal ───────────────────────────────────────────────────── */
+.effect-import {
+  max-width: 600px;
+}
+
+.effect-import .modal-body {
+  max-height: 400px;
+  overflow-y: auto;
+}
+
+.effect-import-error {
+  padding: 4px 12px;
+  color: var(--color-error);
+}
+
+.effect-import-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.effect-import-table th,
+.effect-import-table td {
+  padding: 3px 8px;
+  text-align: left;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.effect-import-table th {
+  border-bottom-color: var(--border-medium);
+}
+
+.effect-import-table td:first-child {
+  width: 24px;
+  text-align: center;
+}
+
+.effect-import-table .tag + .tag {
+  margin-left: var(--space-xs);
+}
+
+.effect-import-summary {
+  margin-right: auto;
 }
 
 /* Effect Row */
@@ -4846,60 +5330,65 @@ a.contributor-name:hover {
 
 /* Row toggle buttons (enable/audio in timer list) */
 .row-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 24px;
   cursor: pointer;
-  padding: 2px 8px;
-  border: 1px solid var(--border-light);
   border-radius: var(--radius-sm);
-  transition:
-    background 0.15s,
-    border-color 0.15s;
+  font-size: 0.85em;
+  transition: background var(--transition-normal);
 }
 
 .row-toggle:hover {
   background: var(--bg-hover);
-  border-color: var(--border-medium);
 }
 
 /* Role toggle group (separated from enable/audio toggles) */
 .role-toggle-group {
   margin-left: 4px;
-  gap: 2px;
+  gap: 0;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
 }
 
 /* Role toggle buttons [T] [H] [D] */
 .role-toggle {
   cursor: pointer;
-  padding: 3px 7px;
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius-sm);
+  padding: 5px 7px;
   font-size: 0.75rem;
   font-weight: 700;
   line-height: 1;
   transition:
-    background 0.15s,
-    border-color 0.15s,
-    color 0.15s;
+    background var(--transition-normal),
+    border-color var(--transition-normal),
+    color var(--transition-normal);
   color: var(--text-muted);
 }
 
 .role-toggle:hover {
   background: var(--bg-hover);
-  border-color: var(--border-medium);
+}
+
+.role-toggle + .role-toggle {
+  border-left: 1px solid var(--border-light);
 }
 
 .role-toggle-tank.active {
-  color: #4a90d9;
-  border-color: #4a90d9;
+  color: var(--text-blue);
+  background: color-mix(in srgb, currentColor 14%, transparent);
 }
 
 .role-toggle-healer.active {
-  color: var(--lt-green, #4caf50);
-  border-color: #4caf50;
+  color: var(--text-green);
+  background: color-mix(in srgb, currentColor 14%, transparent);
 }
 
 .role-toggle-dps.active {
   color: var(--color-error);
-  border-color: #e57373;
+  background: color-mix(in srgb, currentColor 14%, transparent);
 }
 
 /* ─── Width Utilities ────────────────────────────────────────────────────────── */
@@ -4913,13 +5402,13 @@ a.contributor-name:hover {
 
 /* Fixed control widths. !important so they beat the scoped editor input
    rules (e.g. `.effect-editor-panel .form-field input[type="number"]`) */
-.w-xs { width: 60px !important; }
-.w-sm { width: 80px !important; }
-.w-md { width: 150px !important; }
-.w-lg { width: 200px !important; }
+.w-xs { width: 3.75rem !important; }
+.w-sm { width: 5rem !important; }
+.w-md { width: 9.375rem !important; }
+.w-lg { width: 12.5rem !important; }
 .w-fit { width: fit-content; }
-.min-w-sm { min-width: 80px; }
-.min-w-md { min-width: 150px; }
+.min-w-sm { min-width: 5rem; }
+.min-w-md { min-width: 9.375rem; }
 .shrink-0 { flex-shrink: 0; }
 .flex-fill { flex: 1; min-width: 0; }
 
@@ -4955,7 +5444,7 @@ a.contributor-name:hover {
    The open item's form docks at the right of .editor-layout (its containing
    block) and pushes the list over; narrow windows let it overlay instead. */
 .editor-layout {
-  --editor-drawer-w: clamp(440px, 46vw, 860px);
+  --editor-drawer-w: clamp(27.5rem, 46vw, 53.75rem);
   position: relative;
   /* clip, not hidden: a hidden box can still be scrolled by scrollIntoView,
      which would drag the drawer (positioned against it) up with it */
@@ -4975,7 +5464,7 @@ a.contributor-name:hover {
   width: var(--editor-drawer-w);
   display: flex;
   flex-direction: column;
-  background: var(--bg-mid);
+  background: var(--bg-drawer);
   border-left: 1px solid var(--border-accent-strong);
   border-radius: 0 var(--radius-xl) var(--radius-xl) 0;
   box-shadow: -6px 0 20px rgba(0, 0, 0, 0.25);
@@ -4985,13 +5474,31 @@ a.contributor-name:hover {
 
 .editor-drawer-header {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--space-sm);
   padding: var(--space-sm) var(--space-md);
   border-bottom: 1px solid var(--border-subtle);
 }
 
+/* Fold and close hold the corners; title and actions share what is between */
+.editor-drawer-heading {
+  flex: 1;
+  min-width: 0;
+  min-height: 30px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-sm);
+}
+
+/* As tall as the heading's first row, so they line up with the title */
+.editor-drawer-fold,
+.editor-drawer-close {
+  min-height: 30px;
+}
+
 .editor-drawer-header h3 {
+  flex: 1 1 8em;
   margin: 0;
   min-width: 0;
   overflow: hidden;
@@ -5001,11 +5508,33 @@ a.contributor-name:hover {
   color: var(--text-primary);
 }
 
-.editor-drawer-actions {
+.editor-drawer-actions,
+.item-actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: var(--space-xs);
+}
+
+.editor-drawer-actions {
   margin-left: auto;
+}
+
+/* The "more" menu sits at the drawer's right edge: its list opens leftward */
+.nav-menu-list.align-right {
+  left: auto;
+  right: 0;
+}
+
+.nav-menu-item.danger {
+  color: var(--color-error);
+}
+
+/* An item's edit form, each time a row opens it in the drawer (and when a
+   folded drawer is unfolded) */
+.editor-drawer-body {
+  animation: drop-in var(--transition-normal);
 }
 
 /* Notes: the textarea fills the drawer */
@@ -5036,16 +5565,6 @@ a.contributor-name:hover {
   background: none;
 }
 
-/* Save / Delete stay in reach while the form scrolls */
-.editor-drawer-body .form-actions {
-  position: sticky;
-  bottom: 0;
-  z-index: 1;
-  margin-top: var(--space-md);
-  padding: var(--space-sm) 0;
-  background: var(--bg-mid);
-}
-
 /* In the drawer the form's two columns stack until the drawer is wide enough
    for both; the trigger pairs only sit side by side when there is room */
 .editor-drawer .edit-grid {
@@ -5057,21 +5576,30 @@ a.contributor-name:hover {
   padding-left: 0;
 }
 
-@container (min-width: 980px) {
+@container (min-width: 61.25rem) {
   .editor-drawer .edit-grid {
     grid-template-columns: minmax(0, 11fr) minmax(0, 9fr);
   }
 }
 
-@container (max-width: 640px) {
+/* The effect form's cards are short: two columns fit a default-width drawer */
+@container (min-width: 46rem) {
+  .editor-drawer .edit-grid.form-grid-2 {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
+@container (max-width: 40rem) {
   .trigger-two-col {
     grid-template-columns: minmax(0, 1fr);
   }
 }
 
-/* Below ~1300px the list beside sidebar and drawer gets too thin to read:
+/* Below ~1520px the list beside sidebar and drawer gets too thin and its
+   toggle column is cut (it was 372px of 426px at the default 1400px window):
    the drawer overlays it instead of pushing */
-@media (max-width: 1300px) {
+/* sizing-ok: until the list's own width drives this (small-screen plan 3) */
+@media (max-width: 95rem) {
   .editor-layout:has(.editor-drawer) {
     padding-right: 0.75em;
   }
@@ -5121,20 +5649,32 @@ a.contributor-name:hover {
 .editor-drawer.collapsed .editor-drawer-header {
   flex: 1;
   flex-direction: column;
+  align-items: center;
   padding: var(--space-sm) 0;
   border-bottom: none;
 }
 
+.editor-drawer.collapsed .editor-drawer-heading {
+  display: contents;
+}
+
 .editor-drawer.collapsed .editor-drawer-header h3 {
+  flex: 0 1 auto;
+  min-height: 0;
   writing-mode: vertical-rl;
   cursor: pointer;
   font-size: 0.9em;
   color: var(--text-secondary);
 }
 
-.editor-drawer.collapsed .editor-drawer-actions {
-  flex-direction: column;
+/* The unsaved pill runs down the strip like the title */
+.editor-drawer.collapsed .unsaved-indicator {
+  writing-mode: vertical-rl;
   margin-left: 0;
+  padding: 0.55em 0.1em;
+}
+
+.editor-drawer.collapsed .editor-drawer-close {
   margin-top: auto;
 }
 
@@ -5333,6 +5873,12 @@ a.contributor-name:hover {
   color: var(--text-secondary);
 }
 
+/* One row of single-line buttons, whatever the labels */
+.discard-prompt .modal-footer .btn {
+  min-width: 0;
+  white-space: nowrap;
+}
+
 /* Encounter editor: the boss's lists, as underline tabs (one accent, not
    the Data Explorer's per-tab colours) */
 .boss-views {
@@ -5348,14 +5894,19 @@ a.contributor-name:hover {
 }
 
 /* Too narrow for six labelled tabs: icon + count, the label in the tooltip */
-@container (max-width: 640px) {
+@container (max-width: 40rem) {
   .boss-views .data-tab {
     flex: 1 1 0;
     min-width: 0;
     padding-inline: 4px;
   }
-  .boss-views .data-tab .tab-label {
+  /* The open tab keeps its name */
+  .boss-views .data-tab:not(.active) .tab-label {
     display: none;
+  }
+  .boss-views .data-tab.active {
+    flex: 0 0 auto;
+    padding-inline: 10px;
   }
 }
 
@@ -5417,7 +5968,7 @@ a.contributor-name:hover {
 }
 
 /* Narrow: the boss name keeps the room, the area name goes */
-@container (max-width: 420px) {
+@container (max-width: 26.25rem) {
   .editor-header-area,
   .editor-header-sep {
     display: none;
@@ -5442,6 +5993,37 @@ a.contributor-name:hover {
   padding: var(--space-md);
 }
 
+/* Encounter editor: the tab bar, list toolbar and column names stay put;
+   only the rows scroll */
+.editor-main.boss-editor {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.boss-editor > * {
+  flex-shrink: 0;
+}
+
+.boss-editor > .boss-tabs,
+.boss-tab-body,
+.def-tab {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.boss-tab-body {
+  padding: var(--space-sm);
+  /* Notes has no list of its own to scroll */
+  overflow-y: auto;
+}
+
+.editor-tab-header {
+  flex-shrink: 0;
+}
+
 /* ─── Tab Navigation ─────────────────────────────────────────────────────────── */
 .tab-nav {
   display: flex;
@@ -5459,7 +6041,8 @@ a.contributor-name:hover {
   color: var(--text-muted);
   font-size: 0.85em;
   cursor: pointer;
-  transition: all var(--transition-fast);
+  transition: var(--transition-fast);
+  transition-property: var(--transition-props);
 }
 
 .tab-btn:hover {
@@ -5495,8 +6078,7 @@ a.contributor-name:hover {
   background: rgba(74, 158, 255, 0.18);
 }
 
-.list-item.expanded > .list-item-header .font-medium,
-.list-item.expanded > .list-item-header .effect-name {
+.list-item.expanded > .list-item-header .font-medium {
   color: var(--text-primary);
   font-weight: 600;
 }
@@ -5536,10 +6118,6 @@ a.contributor-name:hover {
 
 .list-item-header > .text-mono {
   flex-shrink: 10;
-}
-
-.list-item-header > .row-col-name-id {
-  flex-shrink: 1;
 }
 
 .list-item-expand {
@@ -5590,7 +6168,7 @@ a.contributor-name:hover {
   font-weight: 600;
   letter-spacing: 0.02em;
   white-space: nowrap;
-  color: var(--lt-orange, var(--swtor-orange, #f0ad4e));
+  color: var(--text-orange);
   background: rgba(240, 173, 78, 0.12);
   border: 1px solid rgba(240, 173, 78, 0.35);
   border-radius: 999px;
@@ -5633,22 +6211,6 @@ a.contributor-name:hover {
   color: var(--swtor-orange);
 }
 
-/* ─── Timer Row Grid Layout ──────────────────────────────────────────────────── */
-.timer-row-header {
-  display: flex !important;
-  align-items: center;
-  gap: var(--space-xs) !important;
-}
-
-.row-col-name-id {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-sm);
-  min-width: 0;
-  flex: 1 1 0;
-  overflow: hidden;
-}
-
 /* Single line, ellipsis when it does not fit */
 .truncate {
   min-width: 0;
@@ -5657,61 +6219,28 @@ a.contributor-name:hover {
   white-space: nowrap;
 }
 
-.row-col-name-id > .truncate {
-  flex-shrink: 1;
-  min-width: 0;
-}
-
-.row-col-name-id > .text-mono {
-  flex-shrink: 10;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.row-col-trigger {
-  flex-shrink: 0;
-}
-
-.row-col-duration {
-  flex-shrink: 0;
-  min-width: 45px;
-  text-align: right;
-}
-
-/* ─── Origin Badge (built-in / modified / custom / new) ──────────────────────── */
+/* ─── Origin dot (modified / custom / new) ───────────────────────────────────── */
+/* An unedited built-in is the norm and is left blank; the blank keeps the
+   dot's place so rows line up */
 .origin-badge {
-  width: 18px;
-  height: 18px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 11px;
-  font-weight: 800;
-  border-radius: 3px;
+  display: inline-block;
+  box-sizing: border-box;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
   flex-shrink: 0;
-  line-height: 1;
-}
-
-.origin-badge.builtin {
-  background: var(--swtor-blue-dim);
-  color: var(--swtor-blue-bright, #6ab0ff);
 }
 
 .origin-badge.modified {
-  background: rgba(155, 89, 182, 0.35);
-  color: var(--text-violet);
+  background: var(--text-violet);
 }
 
 .origin-badge.custom {
-  background: rgba(46, 204, 113, 0.2);
-  color: var(--color-success, #2ecc71);
+  background: var(--color-success, #2ecc71);
 }
 
 .origin-badge.new {
-  border: 1px dashed var(--color-success, #2ecc71);
-  color: var(--color-success, #2ecc71);
+  border: 1.5px dashed var(--color-success, #2ecc71);
 }
 
 .tag-muted {
@@ -5721,32 +6250,47 @@ a.contributor-name:hover {
 
 /* ─── Toggle Buttons (difficulty selectors, etc.) ────────────────────────────── */
 .toggle-btn {
-  padding: var(--space-xs) var(--space-sm);
-  background: var(--bg-input);
+  height: 30px;
+  box-sizing: border-box;
+  padding: 0 0.8em;
+  background: var(--bg-card-input);
   border: 1px solid var(--border-medium);
   border-radius: var(--radius-md);
-  color: var(--text-muted);
-  font-size: 0.85em;
+  /* Off still reads as a live choice, not a disabled one */
+  color: var(--text-secondary);
+  font-size: 0.9rem;
   cursor: pointer;
-  transition: all var(--transition-fast);
+  transition: var(--transition-fast);
+  transition-property: var(--transition-props);
   text-transform: capitalize;
 }
 
 .toggle-btn:hover {
   border-color: var(--border-accent);
-  color: var(--text-secondary);
+  color: var(--text-primary);
 }
 
+/* Tinted like .btn-primary, not a solid accent fill: a full-strength fill
+   glares in themes with a pale accent */
 .toggle-btn.active {
-  background: var(--blue-alpha-15);
-  border-color: var(--border-accent-medium);
-  color: var(--swtor-blue);
+  background: var(--blue-alpha-20);
+  border-color: var(--border-accent-heavy);
+  color: var(--text-accent);
+  font-weight: 600;
 }
 
 /* Icon preview in effect editor */
 .icon-preview {
   border-radius: 2px;
   border: 1px solid var(--border-light);
+}
+
+/* Holds the icon's place while it is looked up, so the input does not shift */
+.icon-preview.pending {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border-color: transparent;
 }
 
 /* ─── Form Section (grouped fields) ────────────────────────────────────────────── */
@@ -5779,7 +6323,7 @@ a.contributor-name:hover {
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 1000;
+  z-index: var(--z-overlay);
 }
 
 .modal-content {
@@ -5980,9 +6524,10 @@ a.contributor-name:hover {
 
 /* Sidebar: a shade darker than the panel, matching the history rails */
 .explorer-sidebar {
-  width: 280px;
-  min-width: 240px;
-  max-width: 320px;
+  /* rem, not px: the width grows with the text it holds */
+  width: 17.5rem;
+  min-width: 15rem;
+  max-width: 20rem;
   background: linear-gradient(180deg, var(--bg-input) 0%, var(--bg-deep) 100%);
   border-radius: var(--radius-lg);
   border: 1px solid var(--border-accent);
@@ -6119,7 +6664,7 @@ a.contributor-name:hover {
   color: var(--text-heading);
   background: var(--blue-alpha-5);
   border-radius: var(--radius-sm);
-  transition: background 0.15s;
+  transition: background var(--transition-normal);
 }
 
 .sidebar-section-header:hover {
@@ -6135,17 +6680,76 @@ a.contributor-name:hover {
 .sidebar-section-header .section-area {
   font-weight: 500;
   color: var(--text-secondary);
+  /* The name gives way first: one line, cut with an ellipsis */
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Two lines: area name above, difficulty / time / pull count below */
+.sidebar-section-header .section-lines {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.1em;
+}
+
+/* Open-world areas: name and count share the line */
+.sidebar-section-header .section-lines.one-line {
+  flex-direction: row;
+  align-items: baseline;
+}
+
+.sidebar-section-header .section-meta {
+  display: flex;
+  align-items: baseline;
+  white-space: nowrap;
+  overflow: hidden;
 }
 
 .sidebar-section-header .section-difficulty {
   color: var(--text-muted);
   font-size: 0.9em;
+  white-space: pre;
 }
 
 .sidebar-section-header .section-count {
-  margin-left: auto;
   color: var(--text-disabled);
   font-size: 0.9em;
+  white-space: pre;
+}
+
+/* One-line headers (editor, history) keep the count at the right edge */
+.sidebar-section-header > .section-count {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+/* Opens the section's run in Raid Summaries */
+.sidebar-section-header .section-run-link {
+  flex-shrink: 0;
+  margin-left: 0.4em;
+  padding: 0.15em 0.35em;
+  cursor: pointer;
+}
+
+/* Icon-only buttons inside a header row: a resting outline and fill, so they
+   read as buttons before they are hovered */
+.sidebar-section-header .section-run-link,
+.overview-columns-btn {
+  border: 1px solid var(--border-medium);
+  border-radius: var(--radius-sm);
+  background: rgba(var(--fg-rgb), 0.05);
+  color: var(--text-secondary);
+}
+
+.sidebar-section-header .section-run-link:hover,
+.overview-columns-btn:hover {
+  border-color: var(--swtor-blue-dim);
+  background: var(--blue-alpha-10);
+  color: var(--text-primary);
 }
 
 /* Top level of the history sidebars: Operations / Flashpoints / Other */
@@ -6187,21 +6791,38 @@ a.contributor-name:hover {
 
 /* Encounter items in sidebar */
 .sidebar-encounter-item {
-  padding: 0.6em 0.75em;
+  padding: calc(0.6em * var(--row-k)) 0.75em;
   margin: 0.2em 0;
   cursor: pointer;
   border-radius: var(--radius-sm);
   border-left: 3px solid transparent;
-  transition: all 0.15s;
+  transition: var(--transition-normal);
+  transition-property: var(--transition-props);
+}
+
+/* Every other boss in the list, so a run of pulls reads as one block */
+.sidebar-encounter-item.alt-boss {
+  background: rgba(var(--fg-rgb), 0.035);
 }
 
 .sidebar-encounter-item:hover {
   background: var(--blue-alpha-5);
 }
 
+/* Hairline between consecutive encounters of an area */
+.explorer-sidebar .sidebar-encounter-item + .sidebar-encounter-item {
+  box-shadow: 0 -1px 0 var(--border-light);
+}
+
 .sidebar-encounter-item.selected {
   background: var(--blue-alpha-10);
   border-left-color: var(--swtor-blue);
+}
+
+/* Encounter editor: areas are one-word rows, as tight as the boss list under them */
+.editor-layout .sidebar-encounter-item {
+  padding: 0.38em 0.75em;
+  margin: 1px 0;
 }
 
 /* Encounter editor: the open area's bosses, nested under it */
@@ -6305,11 +6926,14 @@ a.contributor-name:hover {
 }
 
 .sidebar-encounter-item .encounter-time {
-  opacity: 0.8;
+  font-variant-numeric: tabular-nums;
 }
 
+/* The fight's length leads the row; when it started trails in parentheses.
+   Told apart by contrast alone: same size and weight */
 .sidebar-encounter-item .encounter-duration {
-  opacity: 0.7;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
 }
 
 .sidebar-encounter-item .encounter-main-right {
@@ -6321,8 +6945,9 @@ a.contributor-name:hover {
 }
 
 .sidebar-encounter-item .encounter-npcs {
-  font-size: 0.7em;
-  color: #aa8866;
+  font-size: 0.75em;
+  color: var(--text-muted);
+  opacity: 1;
   margin-top: 0.2em;
   white-space: nowrap;
   overflow: hidden;
@@ -6340,7 +6965,7 @@ a.contributor-name:hover {
   font-size: 1em;
   padding: 0 0.3em;
   opacity: 0.6;
-  transition: opacity 0.15s;
+  transition: opacity var(--transition-normal);
   line-height: 1;
   vertical-align: middle;
 }
@@ -6368,7 +6993,7 @@ a.contributor-name:hover {
 .data-explorer .data-panel.fullscreen {
   position: fixed;
   inset: 0;
-  z-index: 1000;
+  z-index: var(--z-overlay);
   padding: 1em;
   background: var(--gradient-panel);
   border-radius: 0;
@@ -6406,17 +7031,31 @@ a.contributor-name:hover {
   }
 }
 
+/* Every ECharts plot fades in when its instance is created. ECharts tags the
+   host and draws into its first child, so the card itself stays put and data
+   updates on a live instance (live parsing, brushing) never re-trigger it. */
+[_echarts_instance_] > div:first-child {
+  animation: fade-in var(--transition-normal);
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
 /* Explorer content (two-column) */
 .explorer-content {
   display: flex;
   gap: 1em;
   flex: 1;
   min-height: 0;
+  container: explorer-content / inline-size;
 }
 
 .entity-section {
-  width: 200px;
-  min-width: 180px;
+  width: 12.5rem;
+  min-width: 11.25rem;
   display: flex;
   flex-direction: column;
 }
@@ -6443,10 +7082,10 @@ a.contributor-name:hover {
 }
 
 .entity-row {
-  padding: 0.5em 0.75em;
+  padding: calc(0.5em * var(--row-k)) 0.75em;
   cursor: pointer;
   border-bottom: 1px solid var(--border-subtle);
-  transition: background 0.15s;
+  transition: background var(--transition-normal);
   text-align: left;
 }
 
@@ -6494,20 +7133,65 @@ a.contributor-name:hover {
 }
 
 .entity-row .entity-value.value-damage {
-  color: var(--lt-red, #e74c3c);
+  color: var(--text-red);
 }
 
 .entity-row .entity-value.value-healing {
-  color: var(--lt-green, #2ecc71);
+  color: var(--text-green);
 }
 
 .entity-row .entity-value.value-dtps {
-  color: var(--lt-orange, #e67e22);
+  color: var(--text-orange);
 }
 
 .entity-row .entity-abilities {
   font-size: 0.75em;
   color: var(--text-muted);
+}
+
+/* Shown only in the icon strip, for rows without a class icon */
+.entity-initials {
+  display: none;
+  width: 2.25rem;
+  height: 2.25rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-sm);
+  background: rgba(var(--fg-rgb), 0.08);
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+/* Too narrow for names beside the content: sources drop to an icon strip,
+   the name in each row's tooltip */
+@container explorer-content (max-width: 46rem) {
+  .entity-section:not(.collapsed) {
+    width: 4.5rem;
+    min-width: 0;
+  }
+  .entity-section h4,
+  .entity-section .entity-label,
+  .entity-section .entity-group-count,
+  .entity-section .entity-caret,
+  .entity-row .entity-value,
+  .entity-row .entity-abilities {
+    display: none;
+  }
+  .entity-section .entity-initials {
+    display: inline-flex;
+  }
+  .entity-section .entity-filter-tabs {
+    flex-direction: column;
+  }
+  .entity-row {
+    padding: 0.3em;
+  }
+  .entity-row .entity-name {
+    justify-content: center;
+    margin-bottom: 0;
+  }
 }
 
 .ability-section {
@@ -6526,14 +7210,14 @@ a.contributor-name:hover {
 .ability-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.85em;
+  font-size: var(--table-font-size);
   background: rgba(0, 0, 0, calc(0.2 * var(--recess-k)));
   border-radius: var(--radius-sm);
 }
 
 .ability-table th,
 .ability-table td {
-  padding: 0.5em 0.75em;
+  padding: calc(0.5em * var(--row-k)) 0.75em;
   text-align: left;
   border-bottom: 1px solid var(--border-subtle);
 }
@@ -6553,8 +7237,8 @@ a.contributor-name:hover {
   cursor: pointer;
   user-select: none;
   transition:
-    background 0.15s,
-    color 0.15s;
+    background var(--transition-normal),
+    color var(--transition-normal);
 }
 
 .ability-table th.sortable:hover {
@@ -6644,16 +7328,13 @@ a.contributor-name:hover {
 
 .ability-table .ability-name-cell {
   font-weight: 400;
-  max-width: 180px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .ability-table .ability-name-cell .ability-name-inner {
   display: flex;
   align-items: center;
   gap: 0.5em;
+  min-width: 0;
 }
 
 .ability-icon {
@@ -6679,17 +7360,13 @@ a.contributor-name:hover {
 }
 
 /* Tab-colored value columns (Total, Rate) */
-.ability-table.damage-tab .col-val {
-  color: var(--lt-red, hsl(0, 60%, 72%));
-}
+.ability-table.damage-tab .col-val,
 .ability-table.damage-tab .group-stat.col-val {
-  color: var(--lt-red, hsl(0, 55%, 68%));
+  color: var(--metric-damage);
 }
-.ability-table.healing-tab .col-val {
-  color: var(--lt-green, hsl(120, 45%, 65%));
-}
+.ability-table.healing-tab .col-val,
 .ability-table.healing-tab .group-stat.col-val {
-  color: var(--lt-green, hsl(120, 40%, 58%));
+  color: var(--metric-healing);
 }
 
 /* Percentage columns - dimmed */
@@ -6699,7 +7376,7 @@ a.contributor-name:hover {
 
 /* The % column with bar visualization */
 .ability-table .col-pct-bar {
-  min-width: 110px;
+  min-width: 6.875rem;
 }
 
 .ability-table td.col-pct-bar {
@@ -6744,12 +7421,9 @@ a.contributor-name:hover {
   justify-content: center;
   height: 100%;
   color: hsla(0, 0%, 100%, 0.9);
-  font-size: 0.85em;
+  /* The table-text floor: an em here compounds the table's own 0.85em */
+  font-size: 0.75rem;
   white-space: nowrap;
-}
-
-:root[data-theme="light"] .pct-text {
-  color: var(--text-primary);
 }
 
 /* Average columns group - left border separator */
@@ -6758,27 +7432,21 @@ a.contributor-name:hover {
 }
 
 /* Shield columns - blue on healing tabs */
-.ability-table.healing-tab .col-shield {
-  color: var(--lt-blue, hsl(210, 60%, 68%));
-}
+.ability-table.healing-tab .col-shield,
 .ability-table.healing-tab .group-stat.col-shield {
-  color: var(--lt-blue, hsl(210, 55%, 62%));
+  color: var(--metric-shield);
 }
 
 /* Orange averages only on damage tabs */
-.ability-table.damage-tab .col-avg {
-  color: var(--lt-orange, hsl(30, 70%, 65%));
-}
+.ability-table.damage-tab .col-avg,
 .ability-table.damage-tab .group-stat.col-avg {
-  color: var(--lt-orange, hsl(30, 60%, 60%));
+  color: var(--text-orange);
 }
 
 /* Effective healing columns - lighter spearmint green to distinguish from raw heals */
-.ability-table.healing-tab .col-eff {
-  color: var(--lt-green, hsl(158, 52%, 64%));
-}
+.ability-table.healing-tab .col-eff,
 .ability-table.healing-tab .group-stat.col-eff {
-  color: var(--lt-green, hsl(158, 46%, 58%));
+  color: var(--metric-effective-healing);
 }
 
 /* (Bar column merged into % column - see .pct-bar-fill above) */
@@ -6841,6 +7509,10 @@ a.contributor-name:hover {
   );
 }
 
+.toast-info {
+  border-color: var(--text-muted);
+}
+
 .toast-critical {
   border-color: var(--color-error, #ef5350);
   background: linear-gradient(
@@ -6857,6 +7529,10 @@ a.contributor-name:hover {
 
 .toast-success .toast-icon {
   color: var(--color-success, #5fd98e);
+}
+
+.toast-info .toast-icon {
+  color: var(--text-muted);
 }
 
 .toast-critical .toast-icon {
@@ -6887,7 +7563,7 @@ a.contributor-name:hover {
   padding: 4px 8px;
   font-size: 14px;
   opacity: 0.7;
-  transition: opacity 0.2s;
+  transition: opacity var(--transition-normal);
   flex-shrink: 0;
 }
 
@@ -6913,7 +7589,7 @@ a.contributor-name:hover {
 .form-card {
   background: var(--bg-card);
   border: 1px solid var(--border-light);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-xl);
   margin-bottom: var(--space-md);
 }
 
@@ -6924,9 +7600,16 @@ a.contributor-name:hover {
   padding: var(--space-sm) var(--space-md);
   background: var(--bg-card-header);
   border-bottom: 1px solid var(--border-light);
+  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
   font-size: 0.9rem;
   font-weight: 600;
   color: var(--text-primary);
+}
+
+/* Header-only card (its options are switched off) */
+.form-card-header:has(+ .form-card-content:empty) {
+  border-bottom: none;
+  border-radius: var(--radius-xl);
 }
 
 .form-card-header i {
@@ -6961,9 +7644,24 @@ a.contributor-name:hover {
   background-color: var(--bg-card-input);
 }
 
+/* Drawn like the form's text boxes: the native textarea border is a thick
+   light inset */
+.form-card .field-note {
+  flex: 1 1 12em;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 0.35em 0.6em;
+  resize: vertical;
+  font: inherit;
+  font-size: 0.9rem;
+  color: var(--text-primary);
+  border: 1px solid var(--border-medium);
+  border-radius: var(--radius-md);
+}
+
 /* Checkboxes drawn by hand: the native unchecked box is a bright white square.
    Data Explorer toolbars (charts, breakdown, combat log) share the same box */
-:is(.form-card, .settings-check, .chart-toggles, .breakdown-option, .log-show-ids) input[type="checkbox"] {
+:is(.form-card, .settings-check, .override-row, .chart-toggles, .breakdown-option, .log-show-ids) input[type="checkbox"] {
   appearance: none;
   -webkit-appearance: none;
   box-sizing: border-box;
@@ -6980,22 +7678,22 @@ a.contributor-name:hover {
   cursor: pointer;
 }
 
-:is(.form-card, .settings-check, .chart-toggles, .breakdown-option, .log-show-ids) input[type="checkbox"]:hover {
+:is(.form-card, .settings-check, .override-row, .chart-toggles, .breakdown-option, .log-show-ids) input[type="checkbox"]:hover {
   border-color: var(--border-accent-heavy);
 }
 
-:is(.form-card, .settings-check, .chart-toggles, .breakdown-option, .log-show-ids) input[type="checkbox"]:checked {
-  background-color: var(--swtor-blue);
-  border-color: var(--swtor-blue);
+:is(.form-card, .settings-check, .override-row, .chart-toggles, .breakdown-option, .log-show-ids) input[type="checkbox"]:checked {
+  background-color: var(--accent-fill);
+  border-color: var(--accent-fill);
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M1.5 5.2l2.3 2.3 4.7-5' fill='none' stroke='white' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 
-:is(.form-card, .settings-check, .chart-toggles, .breakdown-option, .log-show-ids) input[type="checkbox"]:disabled {
+:is(.form-card, .settings-check, .override-row, .chart-toggles, .breakdown-option, .log-show-ids) input[type="checkbox"]:disabled {
   opacity: 0.4;
   cursor: not-allowed;
 }
 
-:is(.form-card, .settings-check, .chart-toggles, .breakdown-option, .log-show-ids) input[type="checkbox"]:focus-visible {
+:is(.form-card, .settings-check, .override-row, .chart-toggles, .breakdown-option, .log-show-ids) input[type="checkbox"]:focus-visible {
   outline: 2px solid var(--border-accent-heavy);
   outline-offset: 1px;
 }
@@ -7075,6 +7773,117 @@ a.contributor-name:hover {
   min-width: 0;
 }
 
+/* Several controls under one label (chips over an add box, a select over
+   its specifics): one column, as wide as a text box */
+.field-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.4em;
+  flex: 1 1 12em;
+  min-width: 0;
+  max-width: 24em;
+}
+
+.field-stack > :is(select, input) {
+  width: 100%;
+}
+
+/* A stack inside a stack (the entity list under a Source/Target picker) is a
+   column item: its 12em basis would be a height there, so size it to content */
+.field-stack > .field-stack {
+  flex: 0 0 auto;
+}
+
+.field-stack-row {
+  display: flex;
+  gap: var(--space-sm);
+}
+
+/* Under .form-card to outweigh the forms' "inputs do not flex" rule: the
+   box shares the row with its button and must shrink with a narrow card */
+.form-card .field-stack-row > input {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.field-stack-row > .btn {
+  flex: 0 0 auto;
+  height: 30px;
+}
+
+.field-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+}
+
+/* A list under a label (chips + the control that adds one): boxed, so it
+   reads as one unit and not as loose controls */
+.chip-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45em;
+  padding: 0.5em;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  background: rgba(var(--fg-rgb), 0.03);
+}
+
+.field-control > .chip-box {
+  flex: 1 1 12em;
+  min-width: 0;
+}
+
+.chip-box.wide {
+  max-width: 44em;
+}
+
+.chip-box > .field-chips:empty {
+  display: none;
+}
+
+/* One entry with its own options (a refresh ability) */
+.chip-box-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4em var(--space-sm);
+  padding-bottom: 0.45em;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+/* The fields an event needs hang off its "When" row */
+.trigger-details {
+  margin: 0 0 0.6em 0.35em;
+  padding-left: 0.9em;
+  border-left: 2px solid var(--border-accent-medium);
+}
+
+.trigger-details:empty {
+  display: none;
+}
+
+/* Trigger rows are form rows; the spacing comes from them */
+.trigger-fields > .field:last-child {
+  margin-bottom: 0.6em;
+}
+
+/* Checklist dropdown in a row: as wide as a text box */
+.field-control > .multi-select {
+  flex: 1 1 12em;
+  max-width: 24em;
+}
+
+/* A card whose options are all behind its header switch: header only */
+.form-card-content:empty {
+  display: none;
+}
+
+.form-card-action .toggle-switch-label {
+  gap: 0;
+}
+
 .field-unit {
   color: var(--text-muted);
 }
@@ -7094,6 +7903,12 @@ a.contributor-name:hover {
   margin-top: var(--space-md);
   padding-top: var(--space-md);
   border-top: 1px solid var(--border-subtle);
+}
+
+/* A plain field after a sub-section (Refresh Scope under "Refreshed by"):
+   spaced off it, without a rule of its own */
+.form-subsection + .field {
+  margin-top: var(--space-md);
 }
 
 .form-subsection-title {
@@ -7205,7 +8020,7 @@ a.contributor-name:hover {
 }
 
 /* Narrow drawer: label above, control full width */
-@container (max-width: 520px) {
+@container (max-width: 32.5rem) {
   .field {
     grid-template-columns: minmax(0, 1fr);
     row-gap: 4px;
@@ -7612,7 +8427,8 @@ a.contributor-name:hover {
   border: 1px solid rgba(var(--fg-rgb), 0.1);
   border-radius: var(--radius-md);
   cursor: pointer;
-  transition: all 0.2s;
+  transition: var(--transition-normal);
+  transition-property: var(--transition-props);
 }
 
 .btn-session-settings:hover,
@@ -7633,15 +8449,20 @@ a.contributor-name:hover {
   opacity: 0.7;
 }
 
+/* Opens rightward: its pill is the leftmost item of the session bar, so a
+   right-anchored panel hung off the window's left edge. Capped to the window
+   both ways; a long preset list scrolls inside it */
 .session-settings-pop {
   position: absolute;
   top: calc(100% + 0.4em);
-  right: 0;
+  left: 0;
   z-index: 101;
   display: flex;
   flex-direction: column;
   gap: 0.55em;
-  width: 22em;
+  width: min(22em, calc(100vw - 4rem));
+  max-height: calc(100vh - 8rem);
+  overflow-y: auto;
   padding: 0.7em 0.8em;
   background: var(--swtor-bg-mid);
   border: 1px solid var(--border-accent-medium);
@@ -7762,6 +8583,82 @@ a.contributor-name:hover {
   background: none;
 }
 
+/* Saved alacrity values: one line each, then the add form */
+.alac-auto {
+  font-size: 0.8em;
+  color: var(--text-muted);
+}
+
+.alac-preset {
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  font-size: 0.85em;
+}
+
+.alac-preset .name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.alac-preset .who {
+  color: var(--text-muted);
+}
+
+.alac-preset .value {
+  font-variant-numeric: tabular-nums;
+}
+
+.alac-preset .btn-icon {
+  padding: 0 0.3em;
+  color: var(--text-muted);
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+
+.alac-preset .btn-icon:hover {
+  color: var(--text-primary);
+}
+
+.alac-more {
+  align-self: flex-start;
+  padding: 0;
+  font-size: 0.8em;
+  color: var(--text-muted);
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+
+.alac-more:hover {
+  color: var(--text-primary);
+  text-decoration: underline;
+}
+
+.alac-add {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4em;
+}
+
+.alac-add select {
+  height: 1.9em;
+  padding: 0 0.4em;
+  font-size: 0.85em;
+  color: var(--text-primary);
+  background: var(--bg-raised);
+  border: 1px solid rgba(var(--fg-rgb), 0.1);
+  border-radius: var(--radius-sm);
+}
+
+.alac-add-btn {
+  align-self: flex-start;
+}
+
 .session-settings-pop .hint {
   margin: 0;
   font-size: 0.78em;
@@ -7865,4 +8762,168 @@ a.contributor-name:hover {
   height: 16px;
   border-radius: 3px;
   background: var(--dot);
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   Entry motion
+   ═══════════════════════════════════════════════════════════════════════════
+   Everything here runs once when the element mounts, so re-renders with live
+   data never replay it. */
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+
+@keyframes drop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+.modal-overlay,
+.modal-backdrop {
+  animation: fade-in var(--transition-slow);
+}
+
+.modal-overlay > *,
+.modal-backdrop > * {
+  animation: pop-in var(--transition-slow);
+}
+
+.nav-menu-list,
+.log-context-menu {
+  animation: drop-in var(--transition-normal);
+}
+
+/* The combat log's first page of rows, once it replaces the previous view */
+.combat-log-host:not(.pending) {
+  animation: fade-in var(--transition-normal);
+}
+
+/* Navigation: pages that wait on data (explorer, editors) fade in as they mount.
+   Hidden editors restart theirs when they are shown again. `.fade-in` marks
+   content re-keyed on navigation (see `ability_table`). The Overlays and
+   Settings pages render at once, so they skip it */
+.tab-content > :not(.overlay-controls, .settings-page, .history-panel),
+.kept-page > *,
+.overview-section,
+.explorer-content > *,
+.fade-in {
+  animation: fade-in var(--transition-normal);
+}
+
+
+@keyframes saved-flash {
+  from {
+    background: rgba(74, 170, 74, 0.28);
+  }
+}
+
+/* Collapsible sections slide open where the engine can size to `auto`
+   (Chromium/WebView2); elsewhere they open at once as before */
+@supports (interpolate-size: allow-keywords) {
+  details.collapsible {
+    interpolate-size: allow-keywords;
+  }
+
+  details.collapsible::details-content {
+    block-size: 0;
+    overflow: hidden;
+    transition:
+      block-size var(--transition-slow),
+      content-visibility var(--transition-slow) allow-discrete;
+  }
+
+  details.collapsible[open]::details-content {
+    block-size: auto;
+  }
+}
+
+/* Statistics, Logs and Characters: the page chrome shows at once and the
+   entries fade in as they arrive. Rows a re-render keeps never replay it */
+.sidebar-encounter-list > * {
+  animation: fade-in var(--transition-normal);
+}
+
+/* Reduce motion: the Settings switch, or the system asking for it. Near-zero
+   durations rather than `none`, so every animation still lands on its end
+   state and its end events still fire */
+:root[data-motion="reduce"] :is(*, *::before, *::after) {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root :is(*, *::before, *::after) {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+.style-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25em;
+}
+
+/* ── Sound picker (timer/effect editors) ───────────────────────────────── */
+/* Sized like the selects beside it in the editor rows */
+.field-control > .sound-picker {
+  flex: 1 1 12em;
+  min-width: 0;
+  max-width: 24em;
+}
+
+.sound-picker-trigger {
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
+/* Searches every category; long lists scroll inside the menu */
+.sound-picker-list {
+  width: min(22rem, 90vw);
+  max-height: min(24rem, 60vh);
+  overflow-y: auto;
+}
+
+.sound-picker-list > * {
+  flex-shrink: 0;
+}
+
+.sound-picker-search {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin-bottom: 0.2em;
+}
+
+.sound-picker-group {
+  padding: 0.55em 0.8em 0.2em;
+  color: var(--text-muted);
+  font-size: 0.75em;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.sound-picker-item {
+  justify-content: space-between;
+  padding-top: 0.2em;
+  padding-bottom: 0.2em;
+}
+
+.sound-picker-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

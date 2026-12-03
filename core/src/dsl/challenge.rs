@@ -7,14 +7,16 @@
 //! The matching system is designed to work for both live and historical data
 //! by using pure functions that take a `ChallengeContext`.
 
-use std::collections::HashMap;
+use hashbrown::HashMap;
 
 use baras_types::ChallengeColumns;
 use serde::{Deserialize, Serialize};
 
+use crate::encounter::entity_info::NpcInfo;
+
 use super::ComparisonOp;
-use crate::dsl::entity_filter::{EntityFilter, EntityFilterMatching};
 use crate::dsl::EntityDefinition;
+use crate::dsl::entity_filter::{EntityFilter, EntityFilterMatching};
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Challenge Definition
@@ -33,7 +35,7 @@ pub struct ChallengeDefinition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_text: Option<String>,
 
-    /// Optional description for UI tooltips
+    /// Free-text note shown in the editor only
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
 
@@ -62,6 +64,19 @@ pub struct ChallengeDefinition {
     /// happens and the challenge is not shown in the overlay.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub difficulties: Vec<String>,
+
+    /// Keep a separate value per window (phase entry, counter or HP range
+    /// becoming active) next to the total
+    #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
+    pub per_occurrence: bool,
+
+    /// Counts toward the History personal bests; off for call-out challenges
+    /// where any value is a mistake (damage into a shield that must hold)
+    #[serde(
+        default = "crate::serde_defaults::default_true",
+        skip_serializing_if = "crate::serde_defaults::is_true"
+    )]
+    pub personal_best: bool,
 }
 
 fn default_enabled() -> bool {
@@ -188,21 +203,22 @@ impl ChallengeDefinition {
 
 /// Context for evaluating challenge conditions
 ///
-/// This is a lightweight snapshot of state needed to determine if an event
-/// counts toward a challenge. Works for both live and historical data.
-#[derive(Debug, Clone, Default)]
-pub struct ChallengeContext {
+/// This is a borrowed view of the state needed to determine if an event
+/// counts toward a challenge (built per event, so it must not allocate).
+/// Works for both live and historical data.
+#[derive(Debug, Clone, Copy)]
+pub struct ChallengeContext<'a> {
     /// Current phase (derived from HP thresholds or events)
-    pub current_phase: Option<String>,
+    pub current_phase: Option<&'a str>,
 
     /// Counter values
-    pub counters: HashMap<String, u32>,
+    pub counters: &'a HashMap<String, u32>,
 
-    /// Boss HP percentages by NPC class ID
-    pub hp_by_npc_id: HashMap<i64, f32>,
+    /// Tracked NPCs, read for their HP percentages
+    pub npcs: &'a HashMap<i64, NpcInfo>,
 
     /// Boss NPC class IDs for this encounter (for AnyBoss/AnyAdd matching)
-    pub boss_npc_ids: Vec<i64>,
+    pub boss_npc_ids: &'a [i64],
 }
 
 /// Information about an entity for source/target matching
@@ -269,10 +285,9 @@ impl ChallengeCondition {
         effect_id: Option<u64>,
     ) -> bool {
         match self {
-            ChallengeCondition::Phase { phase_ids } => ctx
-                .current_phase
-                .as_ref()
-                .is_some_and(|p| phase_ids.iter().any(|id| id == p)),
+            ChallengeCondition::Phase { phase_ids } => {
+                ctx.current_phase.is_some_and(|p| phase_ids.iter().any(|id| id == p))
+            }
 
             ChallengeCondition::Source { matcher } => source.is_some_and(|s| {
                 matcher.matches_challenge(
@@ -282,7 +297,7 @@ impl ChallengeCondition {
                     s.is_current_target,
                     &s.name,
                     s.npc_id,
-                    &ctx.boss_npc_ids,
+                    ctx.boss_npc_ids,
                 )
             }),
 
@@ -294,17 +309,13 @@ impl ChallengeCondition {
                     t.is_current_target,
                     &t.name,
                     t.npc_id,
-                    &ctx.boss_npc_ids,
+                    ctx.boss_npc_ids,
                 )
             }),
 
-            ChallengeCondition::Ability { ability_ids } => {
-                ability_id.is_some_and(|id| ability_ids.contains(&id))
-            }
+            ChallengeCondition::Ability { ability_ids } => ability_id.is_some_and(|id| ability_ids.contains(&id)),
 
-            ChallengeCondition::Effect { effect_ids } => {
-                effect_id.is_some_and(|id| effect_ids.contains(&id))
-            }
+            ChallengeCondition::Effect { effect_ids } => effect_id.is_some_and(|id| effect_ids.contains(&id)),
 
             ChallengeCondition::Counter {
                 counter_id,
@@ -315,21 +326,15 @@ impl ChallengeCondition {
                 operator.evaluate(current, *value)
             }
 
-            ChallengeCondition::BossHpRange {
-                min_hp,
-                max_hp,
-                npc_id,
-            } => {
+            ChallengeCondition::BossHpRange { min_hp, max_hp, npc_id } => {
                 let hp = if let Some(id) = npc_id {
-                    ctx.hp_by_npc_id.get(id).copied()
+                    ctx.npcs.get(id).map(NpcInfo::hp_percent)
                 } else {
                     // Use any tracked boss HP (take the first one)
-                    ctx.hp_by_npc_id.values().next().copied()
+                    ctx.npcs.values().next().map(NpcInfo::hp_percent)
                 };
 
-                hp.is_some_and(|h| {
-                    min_hp.is_none_or(|min| h >= min) && max_hp.is_none_or(|max| h <= max)
-                })
+                hp.is_some_and(|h| min_hp.is_none_or(|min| h >= min) && max_hp.is_none_or(|max| h <= max))
             }
         }
     }
@@ -366,13 +371,42 @@ mod tests {
     use super::*;
     use crate::dsl::entity_filter::EntitySelector;
 
-    fn test_context() -> ChallengeContext {
-        let mut ctx = ChallengeContext::default();
-        ctx.current_phase = Some("burn".to_string());
-        ctx.boss_npc_ids = vec![1001, 1002];
-        ctx.hp_by_npc_id.insert(1001, 25.0);
-        ctx.counters.insert("stacks".to_string(), 5);
-        ctx
+    /// Owned state the borrowed `ChallengeContext` points into
+    #[derive(Default)]
+    struct TestState {
+        current_phase: Option<String>,
+        counters: HashMap<String, u32>,
+        npcs: HashMap<i64, NpcInfo>,
+        boss_npc_ids: Vec<i64>,
+    }
+
+    impl TestState {
+        fn ctx(&self) -> ChallengeContext<'_> {
+            ChallengeContext {
+                current_phase: self.current_phase.as_deref(),
+                counters: &self.counters,
+                npcs: &self.npcs,
+                boss_npc_ids: &self.boss_npc_ids,
+            }
+        }
+    }
+
+    fn test_state() -> TestState {
+        let mut state = TestState {
+            current_phase: Some("burn".to_string()),
+            boss_npc_ids: vec![1001, 1002],
+            ..Default::default()
+        };
+        state.npcs.insert(
+            1001,
+            NpcInfo {
+                current_hp: 25,
+                max_hp: 100,
+                ..Default::default()
+            },
+        );
+        state.counters.insert("stacks".to_string(), 5);
+        state
     }
 
     /// Convert a parsed Entity to EntityInfo for challenge matching
@@ -433,21 +467,9 @@ mod tests {
         let add = EntityInfo::npc(2, "Add", 9999);
         let player = EntityInfo::player(3, "Player", false);
 
-        assert!(!filter_matches(
-            &EntityFilter::NpcExceptBoss,
-            &boss,
-            &boss_ids
-        ));
-        assert!(filter_matches(
-            &EntityFilter::NpcExceptBoss,
-            &add,
-            &boss_ids
-        ));
-        assert!(!filter_matches(
-            &EntityFilter::NpcExceptBoss,
-            &player,
-            &boss_ids
-        ));
+        assert!(!filter_matches(&EntityFilter::NpcExceptBoss, &boss, &boss_ids));
+        assert!(filter_matches(&EntityFilter::NpcExceptBoss, &add, &boss_ids));
+        assert!(!filter_matches(&EntityFilter::NpcExceptBoss, &player, &boss_ids));
     }
 
     #[test]
@@ -457,22 +479,15 @@ mod tests {
         let other = EntityInfo::player(2, "Them", false);
         let npc = EntityInfo::npc(3, "NPC", 123);
 
-        assert!(filter_matches(
-            &EntityFilter::LocalPlayer,
-            &local,
-            &boss_ids
-        ));
-        assert!(!filter_matches(
-            &EntityFilter::LocalPlayer,
-            &other,
-            &boss_ids
-        ));
+        assert!(filter_matches(&EntityFilter::LocalPlayer, &local, &boss_ids));
+        assert!(!filter_matches(&EntityFilter::LocalPlayer, &other, &boss_ids));
         assert!(!filter_matches(&EntityFilter::LocalPlayer, &npc, &boss_ids));
     }
 
     #[test]
     fn test_phase_condition() {
-        let ctx = test_context();
+        let state = test_state();
+        let ctx = state.ctx();
 
         let cond = ChallengeCondition::Phase {
             phase_ids: vec!["burn".to_string()],
@@ -487,7 +502,8 @@ mod tests {
 
     #[test]
     fn test_ability_condition() {
-        let ctx = test_context();
+        let state = test_state();
+        let ctx = state.ctx();
 
         let cond = ChallengeCondition::Ability {
             ability_ids: vec![100, 200],
@@ -500,7 +516,8 @@ mod tests {
 
     #[test]
     fn test_counter_condition() {
-        let ctx = test_context();
+        let state = test_state();
+        let ctx = state.ctx();
 
         let cond_eq = ChallengeCondition::Counter {
             counter_id: "stacks".to_string(),
@@ -526,7 +543,8 @@ mod tests {
 
     #[test]
     fn test_boss_hp_range_condition() {
-        let ctx = test_context();
+        let state = test_state();
+        let ctx = state.ctx();
 
         // HP is 25.0 for npc_id 1001
         let cond_in_range = ChallengeCondition::BossHpRange {
@@ -546,7 +564,8 @@ mod tests {
 
     #[test]
     fn test_challenge_and_logic() {
-        let ctx = test_context();
+        let state = test_state();
+        let ctx = state.ctx();
         let boss = EntityInfo::npc(1, "Boss", 1001);
 
         let challenge = ChallengeDefinition {
@@ -567,14 +586,16 @@ mod tests {
             color: None,
             columns: ChallengeColumns::default(),
             difficulties: vec![],
+            per_occurrence: false,
+            personal_best: true,
         };
 
         // Both conditions pass
         assert!(challenge.matches(&ctx, &[], None, Some(&boss), None, None));
 
         // Wrong phase
-        let mut wrong_phase_ctx = ctx.clone();
-        wrong_phase_ctx.current_phase = Some("p1".to_string());
+        let mut wrong_phase_ctx = ctx;
+        wrong_phase_ctx.current_phase = Some("p1");
         assert!(!challenge.matches(&wrong_phase_ctx, &[], None, Some(&boss), None, None));
 
         // Wrong target (add instead of boss)
@@ -584,7 +605,8 @@ mod tests {
 
     #[test]
     fn test_empty_conditions() {
-        let ctx = test_context();
+        let state = test_state();
+        let ctx = state.ctx();
 
         let challenge = ChallengeDefinition {
             id: "all_damage".to_string(),
@@ -597,6 +619,8 @@ mod tests {
             color: None,
             columns: ChallengeColumns::default(),
             difficulties: vec![],
+            per_occurrence: false,
+            personal_best: true,
         };
 
         // Empty conditions = always matches
@@ -611,15 +635,11 @@ mod tests {
 
         // Load the fixture file (path relative to core/ crate root)
         // Use lossy conversion for non-UTF8 characters in player names
-        let fixture_path = "../integration-tests/fixtures/bestia_pull.txt";
+        let fixture_path = "../test-log-files/fixtures/bestia_pull.txt";
         let bytes = match fs::read(fixture_path) {
             Ok(b) => b,
             Err(e) => {
-                eprintln!(
-                    "Fixture file error: {} (cwd: {:?})",
-                    e,
-                    std::env::current_dir()
-                );
+                eprintln!("Fixture file error: {} (cwd: {:?})", e, std::env::current_dir());
                 eprintln!("Skipping test - fixture not found at: {}", fixture_path);
                 return;
             }
@@ -639,9 +659,11 @@ mod tests {
         const DREAD_MONSTER_NPC_ID: i64 = 3291675820556288;
 
         // Create challenge context
-        let mut ctx = ChallengeContext::default();
-        ctx.current_phase = Some("p1".to_string());
-        ctx.boss_npc_ids = vec![BESTIA_NPC_ID];
+        let state = TestState {
+            current_phase: Some("p1".to_string()),
+            boss_npc_ids: vec![BESTIA_NPC_ID],
+            ..Default::default()
+        };
 
         // Define challenges
         let boss_damage_challenge = ChallengeDefinition {
@@ -657,6 +679,8 @@ mod tests {
             color: None,
             columns: ChallengeColumns::default(),
             difficulties: vec![],
+            per_occurrence: false,
+            personal_best: true,
         };
 
         let add_damage_challenge = ChallengeDefinition {
@@ -674,6 +698,8 @@ mod tests {
             enabled: true,
             color: None,
             difficulties: vec![],
+            per_occurrence: false,
+            personal_best: true,
             columns: ChallengeColumns::default(),
         };
 
@@ -709,7 +735,7 @@ mod tests {
 
             // Check boss damage challenge (include 0-damage immune events for tracking)
             if boss_damage_challenge.matches(
-                &ctx,
+                &state.ctx(),
                 &[],
                 Some(&source_info),
                 Some(&target_info),
@@ -727,7 +753,7 @@ mod tests {
             // Check add damage challenge (skip 0-damage)
             if damage > 0
                 && add_damage_challenge.matches(
-                    &ctx,
+                    &state.ctx(),
                     &[],
                     Some(&source_info),
                     Some(&target_info),
@@ -749,10 +775,7 @@ mod tests {
             "Boss damage: {} across {} events ({} immune hits)",
             boss_damage_total, boss_damage_events, boss_immune_events
         );
-        eprintln!(
-            "Add damage: {} across {} events",
-            add_damage_total, add_damage_events
-        );
+        eprintln!("Add damage: {} across {} events", add_damage_total, add_damage_events);
 
         // Assertions - verify we actually processed real data
         assert!(total_lines > 800, "Should have >800 lines in fixture");
@@ -788,7 +811,7 @@ mod tests {
         use std::fs;
 
         // Load the phase transition fixture
-        let fixture_path = "../integration-tests/fixtures/bestia_phase_transition.txt";
+        let fixture_path = "../test-log-files/fixtures/bestia_phase_transition.txt";
         let bytes = match fs::read(fixture_path) {
             Ok(b) => b,
             Err(e) => {
@@ -810,9 +833,11 @@ mod tests {
         const DREAD_SCREAM_ABILITY_ID: u64 = 3302391763959808;
 
         // Create challenge context - starts in P1
-        let mut ctx = ChallengeContext::default();
-        ctx.current_phase = Some("p1".to_string());
-        ctx.boss_npc_ids = vec![BESTIA_NPC_ID];
+        let mut state = TestState {
+            current_phase: Some("p1".to_string()),
+            boss_npc_ids: vec![BESTIA_NPC_ID],
+            ..Default::default()
+        };
 
         // Define phase-conditional challenge
         let burn_phase_challenge = ChallengeDefinition {
@@ -833,6 +858,8 @@ mod tests {
             color: None,
             columns: ChallengeColumns::default(),
             difficulties: vec![],
+            per_occurrence: false,
+            personal_best: true,
         };
 
         // Track metrics
@@ -850,24 +877,28 @@ mod tests {
             };
 
             // Track boss HP from any event involving Bestia
-            let target_npc_id =
-                if event.target_entity.entity_type == crate::combat_log::EntityType::Npc {
-                    Some(event.target_entity.class_id)
-                } else {
-                    None
-                };
+            let target_npc_id = if event.target_entity.entity_type == crate::combat_log::EntityType::Npc {
+                Some(event.target_entity.class_id)
+            } else {
+                None
+            };
 
             if target_npc_id == Some(BESTIA_NPC_ID) && event.target_entity.health.1 > 0 {
                 let current_hp = event.target_entity.health.0 as i64;
                 let max_hp = event.target_entity.health.1 as i64;
                 boss_hp_percent = (current_hp as f32 / max_hp as f32) * 100.0;
-                ctx.hp_by_npc_id.insert(BESTIA_NPC_ID, boss_hp_percent);
+                state.npcs.insert(
+                    BESTIA_NPC_ID,
+                    NpcInfo {
+                        current_hp: current_hp as i32,
+                        max_hp: max_hp as i32,
+                        ..Default::default()
+                    },
+                );
 
                 // Check for phase transition
-                if ctx.current_phase.as_deref() == Some("p1")
-                    && boss_hp_percent < BURN_PHASE_THRESHOLD
-                {
-                    ctx.current_phase = Some("burn".to_string());
+                if state.current_phase.as_deref() == Some("p1") && boss_hp_percent < BURN_PHASE_THRESHOLD {
+                    state.current_phase = Some("burn".to_string());
                     phase_transition_line = Some(line_num);
                     eprintln!(
                         "Phase transition to BURN at line {} (HP: {:.1}%)",
@@ -892,7 +923,7 @@ mod tests {
 
                     // Only count boss damage
                     if target_info.npc_id == Some(BESTIA_NPC_ID) {
-                        if ctx.current_phase.as_deref() == Some("burn") {
+                        if state.current_phase.as_deref() == Some("burn") {
                             damage_during_burn += damage;
                         } else {
                             damage_before_burn += damage;
@@ -901,7 +932,7 @@ mod tests {
 
                     // Also test the challenge matcher
                     if burn_phase_challenge.matches(
-                        &ctx,
+                        &state.ctx(),
                         &[],
                         Some(&source_info),
                         Some(&target_info),
@@ -910,7 +941,7 @@ mod tests {
                     ) {
                         // This should only match during burn phase
                         assert_eq!(
-                            ctx.current_phase.as_deref(),
+                            state.current_phase.as_deref(),
                             Some("burn"),
                             "Challenge should only match during burn phase"
                         );
@@ -931,24 +962,22 @@ mod tests {
 
         // Assertions
         assert!(total_lines > 700, "Should have >700 lines");
-        assert!(
-            phase_transition_line.is_some(),
-            "Should detect burn phase transition"
-        );
-        assert!(
-            dread_scream_count >= 2,
-            "Should count at least 2 Dread Screams"
-        );
-        assert!(
-            damage_before_burn > 0,
-            "Should have damage before burn phase"
-        );
-        assert!(
-            damage_during_burn > 0,
-            "Should have damage during burn phase"
-        );
+        assert!(phase_transition_line.is_some(), "Should detect burn phase transition");
+        assert!(dread_scream_count >= 2, "Should count at least 2 Dread Screams");
+        assert!(damage_before_burn > 0, "Should have damage before burn phase");
+        assert!(damage_during_burn > 0, "Should have damage during burn phase");
         assert!(boss_hp_percent < 30.0, "Final HP should be below 30%");
 
         eprintln!("=== Test passed: Phase transitions and counters work correctly ===");
+    }
+
+    #[test]
+    fn per_occurrence_flag_parses_and_defaults_off() {
+        let base = "id = \"c\"\nname = \"C\"\nmetric = \"damage\"\n";
+        let off: ChallengeDefinition = toml::from_str(base).unwrap();
+        assert!(!off.per_occurrence);
+        let on: ChallengeDefinition = toml::from_str(&format!("{base}per_occurrence = true\n")).unwrap();
+        assert!(on.per_occurrence);
+        assert!(!toml::to_string(&off).unwrap().contains("per_occurrence"));
     }
 }

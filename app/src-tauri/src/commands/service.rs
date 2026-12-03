@@ -6,13 +6,13 @@ use std::path::PathBuf;
 use tauri::{AppHandle, State};
 
 use baras_core::EncounterSummary;
-use baras_core::PlayerMetrics;
 use baras_core::context::{AppConfig, AppConfigExt, OverlayAppearanceConfig};
 use baras_types::SoundCategory;
 
 use crate::audio::{AudioEvent, AudioSender, resolve_bundled_definitions_dir, resolve_sound_path};
 use crate::overlay::{MetricType, OverlayManager, OverlayType, SharedOverlayState};
 use crate::service::{LogFileInfo, ServiceHandle, SessionInfo};
+use crate::state::MutexExt;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Log File Commands
@@ -54,21 +54,6 @@ pub async fn refresh_file_sizes(handle: State<'_, ServiceHandle>) -> Result<(), 
 // ─────────────────────────────────────────────────────────────────────────────
 
 #[tauri::command]
-pub async fn start_tailing(path: PathBuf, handle: State<'_, ServiceHandle>) -> Result<(), String> {
-    handle.start_tailing(path).await
-}
-
-#[tauri::command]
-pub async fn stop_tailing(handle: State<'_, ServiceHandle>) -> Result<(), String> {
-    handle.stop_tailing().await
-}
-
-#[tauri::command]
-pub async fn get_tailing_status(handle: State<'_, ServiceHandle>) -> Result<bool, String> {
-    Ok(handle.is_tailing().await)
-}
-
-#[tauri::command]
 pub async fn get_watching_status(handle: State<'_, ServiceHandle>) -> Result<bool, String> {
     Ok(handle.is_watching())
 }
@@ -87,7 +72,7 @@ pub async fn open_historical_file(
     path: PathBuf,
     select_encounter: Option<u64>,
     handle: State<'_, ServiceHandle>,
-) -> Result<bool, String> {
+) -> Result<baras_types::history::OpenOutcome, String> {
     handle.open_historical_file(path, select_encounter).await
 }
 
@@ -116,33 +101,15 @@ pub async fn preview_sound(
 
     let volume = handle.config().await.audio.volume;
 
-    let user_sounds_dir = Some(baras_core::paths::app_config_dir().join("sounds"))
+    let user_sounds_dir = baras_core::paths::config_dir()
+        .map(|p| p.join("sounds"))
         .unwrap_or_else(|| PathBuf::from("."));
     let bundled_root = resolve_bundled_definitions_dir(&app);
 
     let path = resolve_sound_path(&filename, &user_sounds_dir, &bundled_root)
         .ok_or_else(|| format!("Sound file not found: {}", filename))?;
 
-    std::thread::spawn(move || {
-        use rodio::{Decoder, OutputStream, Sink};
-        use std::fs::File;
-        use std::io::BufReader;
-
-        let Ok((_stream, stream_handle)) = OutputStream::try_default() else {
-            return;
-        };
-        let Ok(file) = File::open(&path) else { return };
-        let Ok(source) = Decoder::new(BufReader::new(file)) else {
-            return;
-        };
-        let Ok(sink) = Sink::try_new(&stream_handle) else {
-            return;
-        };
-
-        sink.set_volume(volume as f32 / 100.0);
-        sink.append(source);
-        sink.sleep_until_end();
-    });
+    crate::audio::play_file(path, volume);
 
     Ok(())
 }
@@ -174,7 +141,9 @@ pub async fn list_sound_files(app: tauri::AppHandle) -> Result<Vec<SoundCategory
             if !path.is_file() {
                 continue;
             }
-            let Some(ext) = path.extension().and_then(|e| e.to_str()) else { continue };
+            let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+                continue;
+            };
             if !(ext.eq_ignore_ascii_case("mp3") || ext.eq_ignore_ascii_case("wav")) {
                 continue;
             }
@@ -185,7 +154,8 @@ pub async fn list_sound_files(app: tauri::AppHandle) -> Result<Vec<SoundCategory
     }
 
     let bundled_root = resolve_bundled_definitions_dir(&app);
-    let user_sounds_dir = Some(baras_core::paths::app_config_dir().join("sounds"))
+    let user_sounds_dir = baras_core::paths::config_dir()
+        .map(|p| p.join("sounds"))
         .unwrap_or_else(|| PathBuf::from("."));
 
     let mut general = BTreeSet::new();
@@ -246,20 +216,17 @@ pub async fn get_config(handle: State<'_, ServiceHandle>) -> Result<AppConfig, S
     // Populate default appearances for each overlay type
     for metric_type in MetricType::all() {
         let key = metric_type.config_key();
-        config.overlay_settings.default_appearances.insert(
-            key.to_string(),
-            OverlayAppearanceConfig::default_for_type(key),
-        );
+        config
+            .overlay_settings
+            .default_appearances
+            .insert(key.to_string(), OverlayAppearanceConfig::default_for_type(key));
     }
 
     Ok(config)
 }
 
 #[tauri::command]
-pub async fn update_config(
-    config: AppConfig,
-    handle: State<'_, ServiceHandle>,
-) -> Result<(), String> {
+pub async fn update_config(config: AppConfig, handle: State<'_, ServiceHandle>) -> Result<(), String> {
     handle.update_config(config).await
 }
 
@@ -277,16 +244,7 @@ pub fn is_wayland_session() -> bool {
 // ─────────────────────────────────────────────────────────────────────────────
 
 #[tauri::command]
-pub async fn get_current_metrics(
-    handle: State<'_, ServiceHandle>,
-) -> Result<Option<Vec<PlayerMetrics>>, String> {
-    Ok(handle.current_combat_data().await.map(|d| d.metrics))
-}
-
-#[tauri::command]
-pub async fn get_session_info(
-    handle: State<'_, ServiceHandle>,
-) -> Result<Option<SessionInfo>, String> {
+pub async fn get_session_info(handle: State<'_, ServiceHandle>) -> Result<Option<SessionInfo>, String> {
     Ok(handle.session_info().await)
 }
 
@@ -299,10 +257,7 @@ pub async fn get_pull_history_overview(
 }
 
 #[tauri::command]
-pub async fn start_history_backfill(
-    stale_only: bool,
-    handle: State<'_, ServiceHandle>,
-) -> Result<(), String> {
+pub async fn start_history_backfill(stale_only: bool, handle: State<'_, ServiceHandle>) -> Result<(), String> {
     handle.start_history_backfill(stale_only).await
 }
 
@@ -320,9 +275,7 @@ pub async fn get_history_status(
 }
 
 #[tauri::command]
-pub async fn get_library(
-    handle: State<'_, ServiceHandle>,
-) -> Result<Vec<baras_types::history::LibraryRow>, String> {
+pub async fn get_library(handle: State<'_, ServiceHandle>) -> Result<Vec<baras_types::history::LibraryRow>, String> {
     Ok(handle.library().await)
 }
 
@@ -346,7 +299,12 @@ pub fn set_log_meta(
 }
 
 #[tauri::command]
-pub fn set_pull_hidden(filename: String, start_ms: i64, hidden: bool, handle: State<'_, ServiceHandle>) -> Result<bool, String> {
+pub fn set_pull_hidden(
+    filename: String,
+    start_ms: i64,
+    hidden: bool,
+    handle: State<'_, ServiceHandle>,
+) -> Result<bool, String> {
     Ok(handle.set_pull_hidden(&filename, start_ms, hidden))
 }
 
@@ -378,15 +336,43 @@ pub async fn preview_log_cleanup(
 }
 
 #[tauri::command]
-pub async fn run_log_cleanup(
-    handle: State<'_, ServiceHandle>,
-) -> Result<baras_types::history::CleanupReport, String> {
+pub async fn run_log_cleanup(handle: State<'_, ServiceHandle>) -> Result<baras_types::history::CleanupReport, String> {
     Ok(handle.run_log_cleanup().await)
 }
 
 #[tauri::command]
 pub async fn restore_log(filename: String, handle: State<'_, ServiceHandle>) -> Result<String, String> {
-    handle.restore_log(filename).await.map(|p| p.to_string_lossy().into_owned())
+    handle
+        .restore_log(filename)
+        .await
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
+fn check_managed_log_paths(
+    paths: &[std::path::PathBuf],
+    log_directory: &str,
+    include_archives: bool,
+) -> Result<(), String> {
+    let raw_dir = (!log_directory.is_empty())
+        .then(|| std::fs::canonicalize(log_directory).ok())
+        .flatten();
+    let archive_dir = include_archives
+        .then(baras_core::library::existing_archive_path)
+        .flatten();
+    for path in paths {
+        let canonical = path.canonicalize().map_err(|_| "Combat log unavailable")?;
+        let is_managed = canonical.parent().is_some_and(|parent| {
+            let name = canonical.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+            (Some(parent) == raw_dir.as_deref() && name.starts_with("combat_") && name.ends_with(".txt"))
+                || (Some(parent) == archive_dir.as_deref() && name.starts_with("combat_") && name.ends_with(".txt.zst"))
+        });
+        if !is_managed || !canonical.is_file() {
+            return Err(
+                "Only files in the configured combat-log directory or the Privacy archive are permitted".into(),
+            );
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -394,6 +380,7 @@ pub async fn delete_logs(
     paths: Vec<std::path::PathBuf>,
     handle: State<'_, ServiceHandle>,
 ) -> Result<baras_types::history::DeleteReport, String> {
+    check_managed_log_paths(&paths, &handle.config().await.log_directory, true)?;
     Ok(handle.delete_logs(paths).await)
 }
 
@@ -402,6 +389,7 @@ pub async fn archive_logs(
     paths: Vec<std::path::PathBuf>,
     handle: State<'_, ServiceHandle>,
 ) -> Result<baras_types::history::CleanupReport, String> {
+    check_managed_log_paths(&paths, &handle.config().await.log_directory, false)?;
     Ok(handle.archive_logs(paths).await)
 }
 
@@ -424,6 +412,13 @@ pub async fn get_operation_runs(
 }
 
 #[tauri::command]
+pub async fn get_session_run_links(
+    handle: State<'_, ServiceHandle>,
+) -> Result<Vec<baras_types::history::RunLink>, String> {
+    Ok(handle.session_run_links().await)
+}
+
+#[tauri::command]
 pub async fn get_operation_run(
     filename: String,
     start_ms: i64,
@@ -440,6 +435,11 @@ pub fn set_run_meta(
     handle: State<'_, ServiceHandle>,
 ) -> Result<bool, String> {
     Ok(handle.set_run_meta(&filename, start_ms, meta))
+}
+
+#[tauri::command]
+pub async fn get_dummy_parses(handle: State<'_, ServiceHandle>) -> Result<Vec<baras_types::history::DummyRow>, String> {
+    Ok(handle.dummy_parses().await)
 }
 
 #[tauri::command]
@@ -460,9 +460,7 @@ pub async fn get_boss_pulls(
 }
 
 #[tauri::command]
-pub async fn get_encounter_history(
-    handle: State<'_, ServiceHandle>,
-) -> Result<Vec<EncounterSummary>, String> {
+pub async fn get_encounter_history(handle: State<'_, ServiceHandle>) -> Result<Vec<EncounterSummary>, String> {
     Ok(handle.encounter_history().await)
 }
 
@@ -487,16 +485,9 @@ pub async fn get_profile_names(handle: State<'_, ServiceHandle>) -> Result<Vec<S
 }
 
 #[tauri::command]
-pub async fn get_active_profile(
-    handle: State<'_, ServiceHandle>,
-) -> Result<Option<String>, String> {
+pub async fn get_active_profile(handle: State<'_, ServiceHandle>) -> Result<Option<String>, String> {
     let config = handle.config().await;
     Ok(config.active_profile_name.clone())
-}
-
-#[tauri::command]
-pub async fn is_profile_dirty(handle: State<'_, ServiceHandle>) -> Result<bool, String> {
-    Ok(handle.config().await.is_profile_dirty())
 }
 
 #[tauri::command]
@@ -546,12 +537,7 @@ pub async fn apply_profile(
 
     // Update raid registry max slots if grid size changed between profiles
     if new_slots != old_slots {
-        handle
-            .shared
-            .raid_registry
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .set_max_slots(new_slots);
+        handle.shared.raid_registry.locked().set_max_slots(new_slots);
     }
 
     // Reset move mode on profile switch
@@ -577,11 +563,23 @@ pub async fn load_profile(
 }
 
 #[tauri::command]
-pub async fn delete_profile(name: String, handle: State<'_, ServiceHandle>) -> Result<(), String> {
+pub async fn delete_profile(
+    name: String,
+    handle: State<'_, ServiceHandle>,
+    overlay_state: State<'_, SharedOverlayState>,
+) -> Result<(), String> {
     let mut config = handle.config().await;
+    let was_active = config.active_profile_name.as_deref() == Some(name.as_str());
     config.delete_profile(&name).map_err(|e| e.to_string())?;
+    let next_active = config.active_profile_name.clone();
     *handle.shared.config.write().await = config.clone();
     config.save().map_err(|e| e.to_string())?;
+
+    // The open profile is gone: switch to the one that took its place, so the
+    // live layout (which now saves itself) isn't written over that profile
+    if was_active && let Some(next) = next_active {
+        apply_profile(&next, &handle, &overlay_state).await?;
+    }
     Ok(())
 }
 
@@ -592,9 +590,7 @@ pub async fn rename_profile(
     handle: State<'_, ServiceHandle>,
 ) -> Result<(), String> {
     let mut config = handle.config().await;
-    config
-        .rename_profile(&old_name, new_name)
-        .map_err(|e| e.to_string())?;
+    config.rename_profile(&old_name, new_name).map_err(|e| e.to_string())?;
     *handle.shared.config.write().await = config.clone();
     config.save().map_err(|e| e.to_string())?;
     Ok(())
@@ -640,7 +636,7 @@ pub async fn set_default_profile_for_role(
 // Changelog Commands
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Response for changelog check - contains HTML content if changelog should be shown.
+/// Rendered changelog; `should_show` is set when there are unseen versions.
 #[derive(serde::Serialize)]
 pub struct ChangelogResponse {
     pub should_show: bool,
@@ -648,39 +644,56 @@ pub struct ChangelogResponse {
     pub version: String,
 }
 
-/// Embedded changelog content (located at CHANGELOG.md in repo root)
-const CHANGELOG_MD: &str = include_str!("../../../../CHANGELOG.md");
+// `CHANGELOGS: &[(version, markdown)]`, one entry per file in `changelogs/` (see build.rs)
+include!(concat!(env!("OUT_DIR"), "/changelogs.rs"));
 
-/// Check if changelog should be shown and return rendered HTML.
-/// Compares current app version with last viewed version in config.
-/// Always returns HTML content so it can be viewed on demand.
+/// Chronological sort key. Early hotfixes appended 2-3 digits to the day
+/// (`2.1501` = Feb 15 hotfix 1, `3.7001` = Mar 7 hotfix 1).
+fn version_key(version: &str) -> [u32; 4] {
+    let mut parts = version.split('.').map(|p| p.parse().unwrap_or(0));
+    let (year, month, patch) = (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    );
+    let (day, hotfix) = match patch {
+        0..100 => (patch, 0),
+        _ if patch / 100 <= 31 => (patch / 100, patch % 100),
+        _ => (patch / 1000, patch % 1000),
+    };
+    [year, month, day, hotfix]
+}
+
+/// Changelog for the modal. `history` returns every version; otherwise only the
+/// versions released since the last one viewed (just the current one on a fresh install).
 #[tauri::command]
 pub async fn get_changelog(
     app: AppHandle,
     handle: State<'_, ServiceHandle>,
+    history: bool,
 ) -> Result<ChangelogResponse, String> {
     let config = handle.config().await;
     let current_version = app.config().version.clone().unwrap_or_default();
+    let current = version_key(&current_version);
+    let viewed = config.last_viewed_changelog_version.as_deref().map(version_key);
 
-    let should_show = config
-        .last_viewed_changelog_version
-        .as_ref()
-        .map(|v| v != &current_version)
-        .unwrap_or(true); // Show if never viewed
+    let mut entries: Vec<_> = CHANGELOGS
+        .iter()
+        .map(|(version, md)| (version_key(version), *md))
+        .filter(|(key, _)| history || viewed.map_or(*key == current, |v| *key > v))
+        .collect();
+    entries.sort_unstable_by_key(|(key, _)| std::cmp::Reverse(*key));
 
     Ok(ChangelogResponse {
-        should_show,
-        html: Some(render_changelog_html()),
+        should_show: !history && !entries.is_empty(),
+        html: (!entries.is_empty()).then(|| render_changelog_html(&entries)),
         version: current_version,
     })
 }
 
 /// Mark the changelog as viewed for the current version.
 #[tauri::command]
-pub async fn mark_changelog_viewed(
-    app: AppHandle,
-    handle: State<'_, ServiceHandle>,
-) -> Result<(), String> {
+pub async fn mark_changelog_viewed(app: AppHandle, handle: State<'_, ServiceHandle>) -> Result<(), String> {
     let current_version = app.config().version.clone().unwrap_or_default();
     let mut config = handle.config().await;
     config.last_viewed_changelog_version = Some(current_version);
@@ -689,16 +702,38 @@ pub async fn mark_changelog_viewed(
     Ok(())
 }
 
-/// Render markdown changelog to HTML.
-fn render_changelog_html() -> String {
-    use pulldown_cmark::{Options, Parser, html};
+/// Render each version as a collapsible `<details>` section titled by its `# ` header;
+/// only the first (newest) starts expanded.
+fn render_changelog_html(entries: &[([u32; 4], &str)]) -> String {
+    use pulldown_cmark::{Event, Options, Parser, Tag, html};
 
     let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES;
-    let parser = Parser::new_ext(CHANGELOG_MD, options);
-
-    let mut html_output = String::new();
-    html::push_html(&mut html_output, parser);
-    html_output
+    let mut out = String::new();
+    for (i, (_, md)) in entries.iter().enumerate() {
+        let (header, body) = md.split_once('\n').unwrap_or((md, ""));
+        let open = if i == 0 { " open" } else { "" };
+        out.push_str(&format!("<details{open}><summary>"));
+        html::push_html(
+            &mut out,
+            [Event::Text(header.trim_start_matches('#').trim().into())].into_iter(),
+        );
+        out.push_str("</summary>");
+        let events = Parser::new_ext(body, options).map(|mut event| {
+            match &mut event {
+                Event::Html(text) | Event::InlineHtml(text) => return Event::Text(text.clone()),
+                Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. })
+                    if !dest_url.starts_with('#') && !dest_url.starts_with("https://") =>
+                {
+                    *dest_url = "#".into();
+                }
+                _ => {}
+            }
+            event
+        });
+        html::push_html(&mut out, events);
+        out.push_str("</details>");
+    }
+    out
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -727,20 +762,63 @@ fn sync_enabled_with_running(config: &mut AppConfig, overlay_state: &crate::over
         OverlayType::Notes,
         OverlayType::CombatTime,
         OverlayType::AbilityCast,
+        OverlayType::PvpScorecard,
     ];
 
     for overlay_type in &fixed_types {
         let running = overlay_state.is_running(*overlay_type);
-        config
-            .overlay_settings
-            .set_enabled(overlay_type.config_key(), running);
+        config.overlay_settings.set_enabled(overlay_type.config_key(), running);
     }
 
     // Sync all metric overlay states
     for metric_type in MetricType::all() {
         let running = overlay_state.is_running(OverlayType::Metric(*metric_type));
-        config
-            .overlay_settings
-            .set_enabled(metric_type.config_key(), running);
+        config.overlay_settings.set_enabled(metric_type.config_key(), running);
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[test]
+    fn only_configured_combat_logs_can_be_archived_or_deleted() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("baras-log-security-{}-{unique}", std::process::id()));
+        let logs = root.join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let inside = logs.join("combat_fixture.txt");
+        let unrelated = logs.join("private.txt");
+        let outside = root.join("combat_fixture.txt");
+        for path in [&inside, &unrelated, &outside] {
+            std::fs::write(path, b"synthetic").unwrap();
+        }
+        let config = logs.to_str().unwrap();
+        assert!(check_managed_log_paths(std::slice::from_ref(&inside), config, false).is_ok());
+        for path in [&outside, &unrelated] {
+            assert!(check_managed_log_paths(std::slice::from_ref(path), config, false).is_err());
+        }
+        assert!(check_managed_log_paths(std::slice::from_ref(&inside), "", false).is_err());
+        for path in [inside, unrelated, outside] {
+            std::fs::remove_file(path).unwrap();
+        }
+        std::fs::remove_dir(logs).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn changelog_escapes_html_and_unsafe_links() {
+        let entries = [(
+            [0; 4],
+            "# <script>title</script>\n<span>note</span>\n\n[bad](javascript:alert%281%29) [valid](https://example.test/)",
+        )];
+        let html = render_changelog_html(&entries);
+        assert!(html.contains("&lt;script&gt;"));
+        assert!(!html.contains("<span>note</span>"));
+        assert!(!html.contains("href=\"javascript:"));
+        assert!(html.contains("href=\"https://example.test/\""));
     }
 }

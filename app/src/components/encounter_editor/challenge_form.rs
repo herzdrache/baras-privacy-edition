@@ -3,21 +3,32 @@
 use dioxus::prelude::*;
 
 use crate::components::editor_common::{FormCard, ItemActions, Origin};
-use crate::components::form_fields::{CheckField, Field, SubSection, TextField};
-use crate::types::{ChallengeColumns, ChallengeCondition, ChallengeDefinition, ChallengeMetric, ComparisonOp, EntityFilter};
+use crate::components::editor_drawer::EditorDrawer;
+use crate::components::form_fields::{CheckField, Field, NoteField, SubSection, TextField};
+use crate::types::{
+    ChallengeColumns, ChallengeCondition, ChallengeDefinition, ChallengeMetric, ComparisonOp, EntityFilter,
+};
 use crate::utils::parse_hex_color;
 
 use super::DifficultiesEditor;
 use super::challenges::IdChipEditor;
+use super::selectors::EntityFilterDropdown;
 use super::tabs::EncounterData;
 use super::timers::PhaseSelector;
-use super::triggers::EntityFilterDropdown;
 
 /// (value, label) per column layout, in menu order
 const COLUMNS: [(ChallengeColumns, &str, &str); 6] = [
     (ChallengeColumns::TotalPercent, "total_percent", "Total + Percent"),
-    (ChallengeColumns::TotalPerSecond, "total_per_second", "Total + Per Second"),
-    (ChallengeColumns::PerSecondPercent, "per_second_percent", "Per Second + Percent"),
+    (
+        ChallengeColumns::TotalPerSecond,
+        "total_per_second",
+        "Total + Per Second",
+    ),
+    (
+        ChallengeColumns::PerSecondPercent,
+        "per_second_percent",
+        "Per Second + Percent",
+    ),
     (ChallengeColumns::TotalOnly, "total_only", "Total Only"),
     (ChallengeColumns::PerSecondOnly, "per_second_only", "Per Second Only"),
     (ChallengeColumns::PercentOnly, "percent_only", "Percent Only"),
@@ -30,6 +41,7 @@ pub(super) fn ChallengeEditForm(
     #[props(default)] is_builtin: bool,
     on_save: EventHandler<ChallengeDefinition>,
     on_delete: EventHandler<ChallengeDefinition>,
+    on_close: EventHandler<()>,
     #[props(default)] on_dirty: EventHandler<bool>,
 ) -> Element {
     let challenge_id_display = challenge.id.clone();
@@ -68,62 +80,51 @@ pub(super) fn ChallengeEditForm(
     let color_hex = current_color
         .map(|c| format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]))
         .unwrap_or_else(|| "#4a90d9".to_string());
-    let columns_value = COLUMNS.iter().find(|(c, ..)| *c == draft().columns).map(|(_, v, _)| *v).unwrap_or("total_percent");
+    let columns_value = COLUMNS
+        .iter()
+        .find(|(c, ..)| *c == draft().columns)
+        .map(|(_, v, _)| *v)
+        .unwrap_or("total_percent");
 
-    rsx! {
+    let body = rsx! {
         div { class: "challenge-edit-form",
-            div { class: "edit-grid",
-                // ═══ LEFT: Identity Card ═════════════════════════════════════
-                FormCard { icon: "fa-tag", title: "Identity",
-                    Field { label: "Challenge ID",
-                        code { class: "id-display", "{challenge_id_display}" }
-                    }
-                    TextField { label: "Name", value: draft().name, on_input: move |v| draft.write().name = v }
-                    TextField {
-                        label: "Display Text",
-                        value: draft().display_text.unwrap_or_default(),
-                        placeholder: "(defaults to name)",
-                        on_input: move |v: String| draft.write().display_text = (!v.is_empty()).then_some(v),
-                    }
-                    TextField {
-                        label: "Description",
-                        value: draft().description.unwrap_or_default(),
-                        placeholder: "(optional)",
-                        on_input: move |v: String| draft.write().description = (!v.is_empty()).then_some(v),
-                    }
-                    Field {
-                        label: "Difficulties",
-                        help: "Only track this challenge on selected difficulties. Empty = all difficulties.",
-                        DifficultiesEditor {
-                            difficulties: draft().difficulties.clone(),
-                            on_change: move |updated: Vec<String>| draft.write().difficulties = updated,
+            div { class: "edit-grid form-grid-2",
+                // Left: what it is and how it shows
+                div { class: "edit-grid-left",
+                    FormCard { icon: "fa-tag", title: "Basics",
+                        TextField { label: "Name", value: draft().name, on_input: move |v| draft.write().name = v }
+                        Field { label: "Challenge ID",
+                            code { class: "id-display", "{challenge_id_display}" }
                         }
-                    }
-                    CheckField { label: "Enabled", checked: draft().enabled, on_change: move |v| draft.write().enabled = v }
-
-                    SubSection { title: "Display",
-                        Field { label: "Metric", help: "What combat metric to track for this challenge",
-                            select {
-                                value: "{draft().metric:?}",
-                                onchange: move |e| {
-                                    draft.write().metric = match e.value().as_str() {
-                                        "Damage" => ChallengeMetric::Damage,
-                                        "Healing" => ChallengeMetric::Healing,
-                                        "EffectiveHealing" => ChallengeMetric::EffectiveHealing,
-                                        "DamageTaken" => ChallengeMetric::DamageTaken,
-                                        "HealingTaken" => ChallengeMetric::HealingTaken,
-                                        "AbilityCount" => ChallengeMetric::AbilityCount,
-                                        "EffectCount" => ChallengeMetric::EffectCount,
-                                        "EffectStacks" => ChallengeMetric::EffectStacks,
-                                        "DamageAbsorbed" => ChallengeMetric::DamageAbsorbed,
-                                        "InterruptCount" => ChallengeMetric::InterruptCount,
-                                        _ => ChallengeMetric::Damage,
-                                    };
-                                },
-                                for metric in ChallengeMetric::all() {
-                                    option { value: "{metric:?}", selected: draft().metric == *metric, "{metric.label()}" }
-                                }
+                        Field {
+                            label: "Difficulties",
+                            help: "Only track this challenge on selected difficulties. Empty = all difficulties.",
+                            DifficultiesEditor {
+                                difficulties: draft().difficulties.clone(),
+                                on_change: move |updated: Vec<String>| draft.write().difficulties = updated,
                             }
+                        }
+                        CheckField { label: "Enabled", checked: draft().enabled, on_change: move |v| draft.write().enabled = v }
+                        CheckField {
+                            label: "Track each occurrence",
+                            help: "Also keep a separate value for each window (phase entry, counter or HP range becoming active)",
+                            checked: draft().per_occurrence,
+                            on_change: move |v| draft.write().per_occurrence = v,
+                        }
+                        CheckField {
+                            label: "Include in personal bests",
+                            help: "Off for call-out challenges where any value is a mistake (e.g. damage into a shield that must hold)",
+                            checked: draft().personal_best,
+                            on_change: move |v| draft.write().personal_best = v,
+                        }
+                        NoteField { value: draft().description, on_input: move |v| draft.write().description = v }
+                    }
+                    FormCard { icon: "fa-display", title: "Display",
+                        TextField {
+                            label: "Display Text",
+                            value: draft().display_text.unwrap_or_default(),
+                            placeholder: "(defaults to name)",
+                            on_input: move |v: String| draft.write().display_text = (!v.is_empty()).then_some(v),
                         }
                         Field { label: "Columns", help: "Which data columns to show in the challenge overlay",
                             select {
@@ -165,39 +166,73 @@ pub(super) fn ChallengeEditForm(
                         }
                     }
                 }
-
-                // ═══ RIGHT: Conditions Card ══════════════════════════════════
-                FormCard { icon: "fa-filter", title: "Conditions",
-                    SubSection { title: "Match", help: "Events count toward the challenge only when every condition holds",
-                        div { class: "flex-col gap-xs",
-                            if draft().conditions.is_empty() {
-                                span { class: "conditions-editor-empty", "No conditions (matches all events)" }
-                            } else {
-                                for (idx, condition) in draft().conditions.iter().enumerate() {
-                                    ChallengeConditionRow {
-                                        condition: condition.clone(),
-                                        encounter_data: encounter_data.clone(),
-                                        on_change: move |updated| draft.write().conditions[idx] = updated,
-                                        on_remove: move |_| { draft.write().conditions.remove(idx); },
-                                    }
+                // Right: the mechanics, what is measured and which events count
+                div { class: "edit-grid-right",
+                    FormCard { icon: "fa-chart-simple", title: "Tracking",
+                        Field { label: "Metric", help: "What combat metric to track for this challenge",
+                            select {
+                                value: "{draft().metric:?}",
+                                onchange: move |e| {
+                                    draft.write().metric = match e.value().as_str() {
+                                        "Damage" => ChallengeMetric::Damage,
+                                        "Healing" => ChallengeMetric::Healing,
+                                        "EffectiveHealing" => ChallengeMetric::EffectiveHealing,
+                                        "DamageTaken" => ChallengeMetric::DamageTaken,
+                                        "HealingTaken" => ChallengeMetric::HealingTaken,
+                                        "AbilityCount" => ChallengeMetric::AbilityCount,
+                                        "EffectCount" => ChallengeMetric::EffectCount,
+                                        "EffectStacks" => ChallengeMetric::EffectStacks,
+                                        "DamageAbsorbed" => ChallengeMetric::DamageAbsorbed,
+                                        "InterruptCount" => ChallengeMetric::InterruptCount,
+                                        _ => ChallengeMetric::Damage,
+                                    };
+                                },
+                                for metric in ChallengeMetric::all() {
+                                    option { value: "{metric:?}", selected: draft().metric == *metric, "{metric.label()}" }
                                 }
                             }
-                            button {
-                                class: "btn-dashed text-sm",
-                                onclick: move |_| draft.write().conditions.push(ChallengeCondition::Phase { phase_ids: vec![] }),
-                                "+ Add Condition"
+                        }
+                        SubSection { title: "Conditions", help: "Events count toward the challenge only when every condition holds",
+                            div { class: "flex-col gap-xs",
+                                if draft().conditions.is_empty() {
+                                    span { class: "conditions-editor-empty", "No conditions (matches all events)" }
+                                } else {
+                                    for (idx, condition) in draft().conditions.iter().enumerate() {
+                                        ChallengeConditionRow {
+                                            condition: condition.clone(),
+                                            encounter_data: encounter_data.clone(),
+                                            on_change: move |updated| draft.write().conditions[idx] = updated,
+                                            on_remove: move |_| { draft.write().conditions.remove(idx); },
+                                        }
+                                    }
+                                }
+                                button {
+                                    class: "btn-dashed text-sm",
+                                    onclick: move |_| draft.write().conditions.push(ChallengeCondition::Phase { phase_ids: vec![] }),
+                                    "+ Add Condition"
+                                }
                             }
                         }
                     }
                 }
             }
+        }
+    };
 
-            ItemActions {
-                has_changes: has_changes(),
-                origin: Origin::of(is_builtin, false),
-                on_save: handle_save,
-                on_delete: handle_delete,
-            }
+    rsx! {
+        EditorDrawer {
+            title: challenge.name.clone(),
+            dirty: has_changes(),
+            on_close: on_close,
+            actions: rsx! {
+                ItemActions {
+                    has_changes: has_changes(),
+                    origin: Origin::of(is_builtin, false),
+                    on_save: handle_save,
+                    on_delete: handle_delete,
+                }
+            },
+            {body}
         }
     }
 }
@@ -264,7 +299,7 @@ fn ChallengeConditionRow(
                             span { class: "condition-label", "Phase" }
                             PhaseSelector {
                                 selected: phase_ids.clone(),
-                                available: encounter_data.phase_ids(),
+                                available: encounter_data.phase_options(),
                                 on_change: move |ids| {
                                     on_change.call(ChallengeCondition::Phase { phase_ids: ids });
                                 }
@@ -340,7 +375,7 @@ fn ChallengeConditionRow(
                                     },
                                     option { value: "__none__", selected: selected_counter == "__none__", "(select counter)" }
                                     for cid in &counters {
-                                        option { value: "{cid}", selected: *cid == selected_counter, "{cid}" }
+                                        option { value: "{cid}", selected: *cid == selected_counter, "{encounter_data.counter_label(cid)}" }
                                     }
                                 }
                                 if has_counter {
@@ -432,6 +467,7 @@ fn ChallengeConditionRow(
 
             // Remove button
             button {
+                title: "Remove",
                 class: "btn btn-danger btn-xs",
                 onclick: move |_| on_remove.call(()),
                 "×"

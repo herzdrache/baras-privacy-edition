@@ -6,7 +6,7 @@ use crate::components::Slider;
 use crate::types::ChallengeLayout;
 
 use super::draft::SettingsDraft;
-use super::widgets::{Check, ColorRow, DynamicBackground, FontScale, Group, OpacitySlider, ResetRow, Row, Section, SelectRow};
+use super::widgets::{Check, ColorRow, DynamicBackground, FontScale, Group, ResetRow, Row, Section, SelectRow};
 
 #[component]
 pub fn ChallengesTab(draft: SettingsDraft, actions: Element) -> Element {
@@ -15,12 +15,15 @@ pub fn ChallengesTab(draft: SettingsDraft, actions: Element) -> Element {
     let horizontal = matches!(cfg.layout, ChallengeLayout::Horizontal);
     let direction = if horizontal { "horizontal" } else { "vertical" }.to_string();
     let stack_from = if cfg.stack_from_end { "end" } else { "start" }.to_string();
-    let stack_options = if horizontal { vec![("start", "Left"), ("end", "Right")] } else { vec![("start", "Top"), ("end", "Bottom")] };
+    let stack_options = if horizontal {
+        vec![("start", "Left"), ("end", "Right")]
+    } else {
+        vec![("start", "Top"), ("end", "Bottom")]
+    };
 
     rsx! {
         div { class: "settings-section",
             Section { group: Group::Background,
-                OpacitySlider { value: s.challenge_opacity, on_change: move |v| draft.edit(|s| s.challenge_opacity = v) }
                 DynamicBackground { checked: cfg.dynamic_background, on_change: move |v| draft.edit(|s| s.challenge_overlay.dynamic_background = v) }
                 ColorRow { label: "Default Bar Color", value: cfg.default_bar_color, on_change: move |v| draft.edit(|s| s.challenge_overlay.default_bar_color = v) }
                 Check { label: "Show Background Bar", checked: cfg.show_background_bar, on_change: move |v| draft.edit(|s| s.challenge_overlay.show_background_bar = v) }
@@ -72,12 +75,11 @@ pub fn ChallengesTab(draft: SettingsDraft, actions: Element) -> Element {
                 }
                 Slider {
                     label: "Bar Spacing",
-                    value: (cfg.bar_spacing_ratio * 100.0) as i32 as f64,
+                    value: cfg.bar_gap as f64,
                     min: 0.0,
-                    max: 60.0,
-                    step: 5.0,
-                    suffix: "%",
-                    on_change: move |v: f64| draft.edit(|s| s.challenge_overlay.bar_spacing_ratio = (v as f32 / 100.0).clamp(0.0, 0.6)),
+                    max: baras_types::MAX_BAR_GAP as f64,
+                    suffix: "px",
+                    on_change: move |v: f64| draft.edit(|s| s.challenge_overlay.bar_gap = v as f32),
                 }
             }
             Section { group: Group::Content,
@@ -91,7 +93,6 @@ pub fn ChallengesTab(draft: SettingsDraft, actions: Element) -> Element {
             ResetRow {
                 on_reset: move |_| draft.edit(|s| {
                     s.challenge_overlay = Default::default();
-                    s.challenge_opacity = 180;
                 }),
                 actions,
             }

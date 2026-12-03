@@ -10,20 +10,13 @@ dioxus = { version = "0.7.10", features = ["web"] }
 dioxus-logger = "0.7.10"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["Navigator", "Window", "Document", "Element", "HtmlElement", "KeyboardEvent", "NodeList", "CssStyleDeclaration"] }
+web-sys = { version = "0.3", features = ["Clipboard", "Selection", "Navigator", "Window", "Document", "Element", "HtmlElement", "KeyboardEvent", "NodeList", "CssStyleDeclaration", "MediaQueryList", "EventTarget"] }
 js-sys = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde-wasm-bindgen = "0.6.5"
 serde_json = "1"
-dirs = "6.0.0"
 gloo-timers = { version = "0.4", features = ["futures"] }
-getrandom = { version = "0.4", features = ["wasm_js"] }
-
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-tokio = { version = "1.48.0", default-features = false, features = ["sync"] }
-
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-tokio = { version = "1.48.0", features = ["sync"] }
+futures-util = { version = "0.3", default-features = false }
 
 [lints]
 workspace = true

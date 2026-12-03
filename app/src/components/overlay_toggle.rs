@@ -24,7 +24,16 @@ pub struct OverlayToggleProps {
 
 #[component]
 pub fn OverlayToggle(props: OverlayToggleProps) -> Element {
-    let OverlayToggleProps { label, icon, title, active, tab_key, on_toggle, on_settings, drawer_overlay } = props;
+    let OverlayToggleProps {
+        label,
+        icon,
+        title,
+        active,
+        tab_key,
+        on_toggle,
+        on_settings,
+        drawer_overlay,
+    } = props;
     let gear_open = tab_key.is_some_and(|key| key == drawer_overlay);
     let gear_class = match (active, gear_open) {
         (true, true) => "btn btn-overlay-gear btn-active open",
@@ -33,13 +42,13 @@ pub fn OverlayToggle(props: OverlayToggleProps) -> Element {
         (false, false) => "btn btn-overlay-gear",
     };
     rsx! {
-        div { class: "overlay-toggle",
+        div { class: if gear_open { "overlay-toggle editing" } else { "overlay-toggle" },
             button {
                 class: if active { "btn btn-overlay btn-active" } else { "btn btn-overlay" },
-                title: "{title}",
+                title: if title.is_empty() { label } else { title },
                 onclick: move |_| on_toggle.call(()),
                 i { class: "{icon} overlay-btn-icon" }
-                "{label}"
+                span { class: "overlay-btn-label", "{label}" }
             }
             if tab_key.is_none() {
                 span { class: "btn-overlay-gear-spacer" }

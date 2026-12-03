@@ -17,18 +17,23 @@ use crate::service::ServiceHandle;
 pub fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error::Error>> {
     // Create menu items
     let show_hide = MenuItem::with_id(app, "show_hide", "Show/Hide Window", true, None::<&str>)?;
-    let toggle_overlays = MenuItem::with_id(
-        app,
-        "toggle_overlays",
-        "Toggle Overlays",
-        true,
-        None::<&str>,
-    )?;
+    let toggle_overlays = MenuItem::with_id(app, "toggle_overlays", "Toggle Overlays", true, None::<&str>)?;
     let separator = MenuItem::with_id(app, "sep", "─────────────", false, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
 
-    // Build menu
-    let menu = Menu::with_items(app, &[&show_hide, &toggle_overlays, &separator, &quit])?;
+    // Build menu; the application menu entry is only offered when running as an AppImage
+    let menu = Menu::with_items(app, &[&show_hide, &toggle_overlays])?;
+    #[cfg(target_os = "linux")]
+    if crate::desktop_entry::appimage_path().is_some() {
+        menu.append(&MenuItem::with_id(
+            app,
+            "desktop_entry",
+            "Add to Application Menu",
+            true,
+            None::<&str>,
+        )?)?;
+    }
+    menu.append_items(&[&separator, &quit])?;
 
     // Build tray icon
     let _tray = TrayIconBuilder::new()
@@ -86,8 +91,16 @@ fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
                 toggle_all_overlays(state, handle).await;
             });
         }
+        #[cfg(target_os = "linux")]
+        "desktop_entry" => {
+            let (message, ok) = match crate::desktop_entry::install() {
+                Ok(()) => ("BARAS was added to your application menu".to_string(), true),
+                Err(e) => (format!("Couldn't add BARAS to the application menu: {e}"), false),
+            };
+            let _ = app.emit("tray-toast", (message, ok));
+        }
         "quit" => {
-            std::process::exit(0);
+            app.exit(0);
         }
         _ => {}
     }
@@ -97,10 +110,7 @@ fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
 ///
 /// If auto-hide is active, show_all() records intent but does not spawn overlays.
 /// A toast event is emitted so the frontend can inform the user.
-async fn toggle_all_overlays(
-    overlay_state: Arc<Mutex<OverlayState>>,
-    service_handle: ServiceHandle,
-) {
+async fn toggle_all_overlays(overlay_state: Arc<Mutex<OverlayState>>, service_handle: ServiceHandle) {
     let config = service_handle.config().await;
     let currently_visible = config.overlay_settings.overlays_visible;
 
@@ -110,9 +120,7 @@ async fn toggle_all_overlays(
     } else {
         let _ = OverlayManager::show_all(&overlay_state, &service_handle).await;
         if service_handle.shared.auto_hide.is_auto_hidden() {
-            let _ = service_handle
-                .app_handle
-                .emit("overlays-auto-hidden-toast", ());
+            let _ = service_handle.app_handle.emit("overlays-auto-hidden-toast", ());
         }
     }
 }

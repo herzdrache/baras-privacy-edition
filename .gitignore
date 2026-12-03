@@ -3,6 +3,17 @@
 ref-files
 CLAUDE.local.md
 scripts/*
+!scripts/check_css_classes.py
+!scripts/css_class_allowlist.txt
+!scripts/check_css_sizing.py
+!scripts/css_sizing_allowlist.txt
+!scripts/tests/
+!scripts/ui-check/
+!scripts/Start-Privacy-Test.cmd
+!scripts/tauri-privacy-test.json
+scripts/ui-check/out/
+# Recorded from a real log: holds character names and local settings
+scripts/ui-check/fixtures/
 orbs-conversion/
 test-log-files/operations
 test-log-files/50mb/*.txt
@@ -18,3 +29,10 @@ test-log-files/fixtures/bestia_complete_pull.txt
 
 /app/src-tauri/binaries/
 **/characters.json
+docs/superpowers/
+.claude/
+__pycache__/
+
+# Local OBS access credential
+**/obs-access-token
+**/.obs-access-token.*.tmp

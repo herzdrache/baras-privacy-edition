@@ -7,11 +7,10 @@ use super::error::ConfigError;
 
 // Re-export all shared types
 pub use baras_types::{
-    overlay_colors, AlertsOverlayConfig, AppConfig, BossHealthConfig, ChallengeColumns,
-    ChallengeLayout, ChallengeOverlayConfig, Color, HotkeySettings, IconPosition,
-    OverlayAppearanceConfig,
-    OverlayPositionConfig, OverlayProfile, OverlaySettings, PersonalOverlayConfig, PersonalStat,
-    PersonalStatCategory, RaidOverlaySettings, TimerOverlayConfig, MAX_PROFILES,
+    AlertsOverlayConfig, AppConfig, BossHealthConfig, ChallengeColumns, ChallengeLayout, ChallengeOverlayConfig, Color,
+    HotkeySettings, IconPosition, MAX_PROFILES, OverlayAppearanceConfig, OverlayPositionConfig, OverlayProfile,
+    OverlaySettings, PersonalOverlayConfig, PersonalStat, PersonalStatCategory, RaidOverlaySettings,
+    TimerOverlayConfig, overlay_colors,
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -19,7 +18,10 @@ pub use baras_types::{
 // ─────────────────────────────────────────────────────────────────────────────
 
 fn default_log_directory() -> String {
-    #[cfg(target_os = "windows")]
+    if crate::paths::is_overridden() {
+        return String::new();
+    }
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
         dirs::document_dir()
             .map(|p| p.join("Star Wars - The Old Republic/CombatLogs"))
@@ -28,17 +30,33 @@ fn default_log_directory() -> String {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        dirs::home_dir()
-            .map(|p| {
-                p.join(".local/share/Steam/steamapps/compatdata/1286830/pfx/drive_c/users/steamuser/Documents/Star Wars - The Old Republic/CombatLogs")
-            })
-            .and_then(|p| p.to_str().map(String::from))
+        const STEAM_ROOTS: [&str; 3] = [
+            ".local/share/Steam",
+            ".steam/steam",
+            ".var/app/com.valvesoftware.Steam/.local/share/Steam",
+        ];
+        const PREFIX_LOGS: &str = "steamapps/compatdata/1286830/pfx/drive_c/users/steamuser/Documents/Star Wars - The Old Republic/CombatLogs";
+
+        let Some(home) = dirs::home_dir() else {
+            return String::new();
+        };
+        let candidates = STEAM_ROOTS.map(|root| home.join(root).join(PREFIX_LOGS));
+        // Prefer an existing directory; fall back to the native Steam path
+        candidates
+            .iter()
+            .find(|p| p.is_dir())
+            .unwrap_or(&candidates[0])
+            .to_str()
+            .map(String::from)
             .unwrap_or_default()
     }
-    #[cfg(target_os = "macos")]
-    {
-        String::new()
-    }
+}
+
+/// Write `cfg` as confy's TOML, atomically: a crash mid-save keeps the old
+/// file instead of leaving a truncated one
+pub fn write_config(path: &std::path::Path, cfg: &AppConfig) -> Result<(), ConfigError> {
+    let text = toml::to_string_pretty(cfg).map_err(|e| ConfigError::Write(std::io::Error::other(e)))?;
+    crate::atomic_write::write_atomic(path, text.as_bytes()).map_err(ConfigError::Write)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -52,7 +70,11 @@ pub trait AppConfigExt {
     fn save(self) -> Result<(), ConfigError>;
     fn save_profile(&mut self, name: String) -> Result<(), &'static str>;
     fn load_profile(&mut self, name: &str) -> Result<(), &'static str>;
-    fn is_profile_dirty(&self) -> bool;
+    /// Point the active profile at an existing one (the first) when it names none
+    fn ensure_active_profile(&mut self);
+    /// Write the live overlay settings into the active profile: toggles and
+    /// moves save themselves, so a profile never lags behind what is on screen
+    fn sync_active_profile(&mut self);
     fn delete_profile(&mut self, name: &str) -> Result<(), &'static str>;
     fn rename_profile(&mut self, old_name: &str, new_name: String) -> Result<(), &'static str>;
     fn profile_names(&self) -> Vec<String>;
@@ -69,41 +91,42 @@ fn profile_snapshot(settings: &OverlaySettings) -> OverlaySettings {
     snapshot
 }
 
-fn config_path() -> Result<std::path::PathBuf, confy::ConfyError> {
-    if let Some(path) = crate::paths::test_profile_dir() {
-        return Ok(path.join("config.toml"));
-    }
-
-    confy::get_configuration_file_path("baras-privacy", "config")
-}
-
 impl AppConfigExt for AppConfig {
     fn load() -> Self {
-        let path = config_path();
-        let config = path
-            .as_ref()
-            .map_err(|err| err.to_string())
-            .and_then(|path| confy::load_path::<Self>(path).map_err(|err| err.to_string()));
-        match config {
+        match crate::paths::config_file().and_then(confy::load_path::<Self>) {
             Ok(mut config) => {
+                // confy returns Default (empty path) when the file doesn't exist yet
+                if config.log_directory.is_empty() {
+                    config.log_directory = default_log_directory();
+                }
+                if config.light_theme && config.display.theme.is_empty() {
+                    config.display.theme = "light".into();
+                }
                 config.parsely.migrate_legacy();
+                config.overlay_settings.migrate_legacy();
+                for profile in &mut config.profiles {
+                    profile.settings.migrate_legacy();
+                }
+                config.ensure_active_profile();
+                if !config.parsely.password.is_empty()
+                    && let Err(error) = config.clone().save()
+                {
+                    tracing::warn!(%error, "Could not remove legacy Parsely password from the profile");
+                }
                 config
             }
             Err(e) => {
                 tracing::warn!("Failed to load config: {e}");
 
                 // Back up the invalid config file so it isn't lost on next save
-                if let Ok(path) = path {
-                    if path.exists() {
-                        let backup = path.with_extension("toml.bak");
-                        if let Err(e) = std::fs::copy(&path, &backup) {
-                            tracing::error!(
-                                "Failed to back up config to {}: {e}",
-                                backup.display()
-                            );
-                        } else {
-                            tracing::info!("Backed up invalid config to {}", backup.display());
-                        }
+                if let Ok(path) = crate::paths::config_file()
+                    && path.exists()
+                {
+                    let backup = path.with_extension("toml.bak");
+                    if let Err(e) = std::fs::copy(&path, &backup) {
+                        tracing::error!("Failed to back up config to {}: {e}", backup.display());
+                    } else {
+                        tracing::info!("Backed up invalid config to {}", backup.display());
                     }
                 }
 
@@ -118,8 +141,8 @@ impl AppConfigExt for AppConfig {
     }
 
     fn save(self) -> Result<(), ConfigError> {
-        let path = config_path().map_err(ConfigError::Save)?;
-        confy::store_path(path, self).map_err(ConfigError::Save)?;
+        let path = crate::paths::config_file().map_err(ConfigError::Save)?;
+        write_config(&path, &self)?;
         tracing::debug!("Configuration saved successfully");
         Ok(())
     }
@@ -139,8 +162,7 @@ impl AppConfigExt for AppConfig {
             return Err("Maximum number of profiles reached (12)");
         }
 
-        self.profiles
-            .push(OverlayProfile::new(name.clone(), settings_to_save));
+        self.profiles.push(OverlayProfile::new(name.clone(), settings_to_save));
         self.active_profile_name = Some(name);
         Ok(())
     }
@@ -165,32 +187,37 @@ impl AppConfigExt for AppConfig {
         Ok(())
     }
 
-    /// Whether current overlay settings differ from the active profile's saved snapshot.
-    /// Compared via serde values so the nested settings tree needs no `PartialEq`.
-    fn is_profile_dirty(&self) -> bool {
-        let Some(name) = self.active_profile_name.as_deref() else {
-            return false;
-        };
-        let Some(profile) = self.profiles.iter().find(|p| p.name == name) else {
-            return false;
-        };
-        let current = serde_json::to_value(profile_snapshot(&self.overlay_settings));
-        let saved = serde_json::to_value(&profile.settings);
-        match (current, saved) {
-            (Ok(current), Ok(saved)) => current != saved,
-            _ => true,
+    fn ensure_active_profile(&mut self) {
+        let active_exists = self
+            .active_profile_name
+            .as_deref()
+            .is_some_and(|name| self.profiles.iter().any(|p| p.name == name));
+        if !active_exists {
+            self.active_profile_name = self.profiles.first().map(|p| p.name.clone());
+        }
+    }
+
+    fn sync_active_profile(&mut self) {
+        self.ensure_active_profile();
+        let snapshot = profile_snapshot(&self.overlay_settings);
+        if let Some(name) = self.active_profile_name.as_deref()
+            && let Some(profile) = self.profiles.iter_mut().find(|p| p.name == name)
+        {
+            profile.settings = snapshot;
         }
     }
 
     fn delete_profile(&mut self, name: &str) -> Result<(), &'static str> {
+        if self.profiles.len() <= 1 {
+            return Err("The last profile can't be deleted");
+        }
         let len_before = self.profiles.len();
         self.profiles.retain(|p| p.name != name);
         if self.profiles.len() == len_before {
             return Err("Profile not found");
         }
-        if self.active_profile_name.as_deref() == Some(name) {
-            self.active_profile_name = None;
-        }
+        // Deleting the open profile leaves the live settings as they are, under the next one
+        self.ensure_active_profile();
         // Clear any role defaults pointing to this profile
         self.default_profile_per_role.retain(|_, v| v != name);
         Ok(())
@@ -226,5 +253,40 @@ impl AppConfigExt for AppConfig {
 
     fn is_profile_name_available(&self, name: &str) -> bool {
         !self.profiles.iter().any(|p| p.name == name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> AppConfig {
+        let mut cfg = AppConfig::with_log_directory("/logs/CombatLogs".into());
+        cfg.alacrity_percent = 4.5;
+        cfg
+    }
+
+    fn as_json(cfg: &AppConfig) -> serde_json::Value {
+        serde_json::to_value(cfg).unwrap()
+    }
+
+    #[test]
+    fn config_roundtrips_through_confy_format() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let cfg = sample();
+        confy::store_path(&path, cfg.clone()).unwrap();
+        let loaded: AppConfig = confy::load_path(&path).unwrap();
+        assert_eq!(as_json(&loaded), as_json(&cfg));
+    }
+
+    #[test]
+    fn config_written_by_us_loads_with_confy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let cfg = sample();
+        write_config(&path, &cfg).unwrap();
+        let loaded: AppConfig = confy::load_path(&path).unwrap();
+        assert_eq!(as_json(&loaded), as_json(&cfg));
     }
 }

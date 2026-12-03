@@ -103,6 +103,42 @@ countdown_start = 5
 countdown_voice = "Amy"
 ```
 
+### Maps
+
+The Replay tab draws a fight on the game's own map pages. Every operation's pages and the world area each one
+covers are extracted from the game client into the [baras-maps](https://github.com/baras-app/baras-maps)
+repository (`pages.v2.toml` plus one image per page). The app downloads an operation's pages the first time one of
+its fights is replayed, so a boss normally needs nothing here.
+
+Bundled bosses carry `map_pages`, the images of the area's pages the boss is fought on. The replay and the
+editor's Maps tab then use only those pages instead of the whole operation's. The list is generated from real
+fights (`just bake-boss-maps`); a boss without it is drawn on every page of its area.
+
+```toml
+map_pages = ["the_dread_fortress__map_brontes.webp"]
+```
+
+A boss can list its own maps instead, which then replace the area's pages for that boss:
+
+```toml
+[[boss.maps]]
+image = "the_dread_fortress__map_brontes.webp"   # a page from baras-maps, or your own file under definitions/maps/
+label = "brontes"         # optional: name on the map tabs
+min_x = -86.0             # world area the whole image covers
+max_x = 51.9
+min_y = -857.8
+max_y = -719.9
+rotation = 0.0            # optional: degrees the image is turned
+view = { min_x = -60.0, max_x = 30.0, min_y = -840.0, max_y = -750.0 }  # optional: open zoomed to this area
+min_z = 3.0               # optional: floor, for stacked layouts
+max_z = 62.0
+phases = ["p2"]           # optional: limit the entry to these phases
+```
+
+`min_x` is the image's left edge and `min_y` its top edge; give a `min` above its `max` when the game axis runs
+the other way. Entries may overlap and are listed smallest first: the replay shows the one holding most of the
+raid and follows the raid when it moves. A `maps` list in a `_custom.toml` replaces the bundled list whole.
+
 ### Challenges
 
 ```toml

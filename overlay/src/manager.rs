@@ -4,23 +4,33 @@
 //! with a high-level rendering API.
 #![allow(clippy::too_many_arguments)]
 
-use crate::platform::{MonitorInfo, NativeOverlay, OverlayConfig, OverlayPlatform, PlatformError};
-use crate::renderer::Renderer;
+use crate::platform::{MonitorInfo, NativeOverlay, OverlayConfig, OverlayPlatform, PlatformError, snap};
+use crate::renderer::{CornerRadii, Renderer};
 use tiny_skia::Color;
 
 /// A managed overlay window with its own renderer
 pub struct OverlayWindow {
     platform: NativeOverlay,
     renderer: Renderer,
+    /// Namespace this window's rect is published under for edge snapping
+    snap_id: String,
+    /// Last rect published, to skip unchanged updates
+    published: Option<(i32, i32, u32, u32)>,
 }
 
 impl OverlayWindow {
     /// Create a new overlay window
     pub fn new(config: OverlayConfig) -> Result<Self, PlatformError> {
+        let snap_id = config.namespace.clone();
         let platform = NativeOverlay::new(config)?;
         let renderer = Renderer::new();
 
-        Ok(Self { platform, renderer })
+        Ok(Self {
+            platform,
+            renderer,
+            snap_id,
+            published: None,
+        })
     }
 
     /// Get the window width
@@ -83,6 +93,11 @@ impl OverlayWindow {
         self.platform.take_pending_click()
     }
 
+    /// Whether a press in the interactive region is still held down
+    pub fn is_region_press_held(&self) -> bool {
+        self.platform.is_region_press_held()
+    }
+
     /// Set the font family used for all text rendering on this window
     pub fn set_font_family(&mut self, family: &str) {
         self.renderer.set_font_family(family);
@@ -102,8 +117,7 @@ impl OverlayWindow {
         let width = self.platform.width();
         let height = self.platform.height();
         if let Some(buffer) = self.platform.pixel_buffer() {
-            self.renderer
-                .fill_rect(buffer, width, height, x, y, w, h, color);
+            self.renderer.fill_rect(buffer, width, height, x, y, w, h, color);
         }
     }
 
@@ -112,8 +126,7 @@ impl OverlayWindow {
         let width = self.platform.width();
         let height = self.platform.height();
         if let Some(buffer) = self.platform.pixel_buffer() {
-            self.renderer
-                .fill_diamond(buffer, width, height, cx, cy, radius, color);
+            self.renderer.fill_diamond(buffer, width, height, cx, cy, radius, color);
         }
     }
 
@@ -128,31 +141,12 @@ impl OverlayWindow {
     }
 
     /// Draw a filled rectangle with independent top/bottom corner radii
-    pub fn fill_corner_rounded_rect(
-        &mut self,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        top_radius: f32,
-        bottom_radius: f32,
-        color: Color,
-    ) {
+    pub fn fill_corner_rounded_rect(&mut self, x: f32, y: f32, w: f32, h: f32, radii: CornerRadii, color: Color) {
         let width = self.platform.width();
         let height = self.platform.height();
         if let Some(buffer) = self.platform.pixel_buffer() {
-            self.renderer.fill_corner_rounded_rect(
-                buffer,
-                width,
-                height,
-                x,
-                y,
-                w,
-                h,
-                top_radius,
-                bottom_radius,
-                color,
-            );
+            self.renderer
+                .fill_corner_rounded_rect(buffer, width, height, x, y, w, h, radii, color);
         }
     }
 
@@ -174,7 +168,17 @@ impl OverlayWindow {
         let height = self.platform.height();
         if let Some(buffer) = self.platform.pixel_buffer() {
             self.renderer.fill_rounded_rect_gradient(
-                buffer, width, height, x, y, w, h, radius, grad_x0, grad_x1, start_color,
+                buffer,
+                width,
+                height,
+                x,
+                y,
+                w,
+                h,
+                radius,
+                grad_x0,
+                grad_x1,
+                start_color,
                 end_color,
             );
         }
@@ -194,38 +198,37 @@ impl OverlayWindow {
         let width = self.platform.width();
         let height = self.platform.height();
         if let Some(buffer) = self.platform.pixel_buffer() {
-            self.renderer.stroke_rounded_rect(
-                buffer,
-                width,
-                height,
-                x,
-                y,
-                w,
-                h,
-                radius,
-                stroke_width,
-                color,
-            );
+            self.renderer
+                .stroke_rounded_rect(buffer, width, height, x, y, w, h, radius, stroke_width, color);
         }
     }
 
-    /// Stroke an open folder-tab outline (top + sides, open bottom)
-    pub fn stroke_tab_outline(
+    /// Stroke a rectangle outline with per-corner radii
+    pub fn stroke_corner_rounded_rect(
         &mut self,
         x: f32,
         y: f32,
         w: f32,
         h: f32,
-        radius: f32,
+        radii: CornerRadii,
         stroke_width: f32,
         color: Color,
     ) {
         let width = self.platform.width();
         let height = self.platform.height();
         if let Some(buffer) = self.platform.pixel_buffer() {
-            self.renderer.stroke_tab_outline(
-                buffer, width, height, x, y, w, h, radius, stroke_width, color,
-            );
+            self.renderer
+                .stroke_corner_rounded_rect(buffer, width, height, x, y, w, h, radii, stroke_width, color);
+        }
+    }
+
+    /// Stroke an open folder-tab outline (top + sides, open bottom)
+    pub fn stroke_tab_outline(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, stroke_width: f32, color: Color) {
+        let width = self.platform.width();
+        let height = self.platform.height();
+        if let Some(buffer) = self.platform.pixel_buffer() {
+            self.renderer
+                .stroke_tab_outline(buffer, width, height, x, y, w, h, radius, stroke_width, color);
         }
     }
 
@@ -286,9 +289,8 @@ impl OverlayWindow {
         let width = self.platform.width();
         let height = self.platform.height();
         if let Some(buffer) = self.platform.pixel_buffer() {
-            self.renderer.draw_text_styled(
-                buffer, width, height, text, x, y, font_size, color, bold, italic,
-            );
+            self.renderer
+                .draw_text_styled(buffer, width, height, text, x, y, font_size, color, bold, italic);
         }
     }
 
@@ -298,18 +300,11 @@ impl OverlayWindow {
     }
 
     /// Measure text dimensions with style options
-    pub fn measure_text_styled(
-        &mut self,
-        text: &str,
-        font_size: f32,
-        bold: bool,
-        italic: bool,
-    ) -> (f32, f32) {
-        self.renderer
-            .measure_text_styled(text, font_size, bold, italic)
+    pub fn measure_text_styled(&mut self, text: &str, font_size: f32, bold: bool, italic: bool) -> (f32, f32) {
+        self.renderer.measure_text_styled(text, font_size, bold, italic)
     }
 
-    /// Draw an RGBA image at the specified position with scaling
+    /// Draw an RGBA image at the specified position with scaling, its alpha scaled by `opacity`
     pub fn draw_image(
         &mut self,
         image_data: &[u8],
@@ -319,6 +314,7 @@ impl OverlayWindow {
         dest_y: f32,
         dest_width: f32,
         dest_height: f32,
+        opacity: u8,
     ) {
         let width = self.platform.width();
         let height = self.platform.height();
@@ -334,6 +330,7 @@ impl OverlayWindow {
                 dest_y,
                 dest_width,
                 dest_height,
+                opacity,
             );
         }
     }
@@ -362,7 +359,13 @@ impl OverlayWindow {
     /// Poll for events (non-blocking)
     /// Returns false if the window should close
     pub fn poll_events(&mut self) -> bool {
-        self.platform.poll_events()
+        let running = self.platform.poll_events();
+        let rect = (self.x(), self.y(), self.width(), self.height());
+        if self.published != Some(rect) {
+            snap::publish(&self.snap_id, rect.0, rect.1, rect.2, rect.3);
+            self.published = Some(rect);
+        }
+        running
     }
 
     /// Check if pointer is in the resize corner
@@ -398,5 +401,11 @@ impl OverlayWindow {
         while self.poll_events() {
             render_callback(self);
         }
+    }
+}
+
+impl Drop for OverlayWindow {
+    fn drop(&mut self) {
+        snap::remove(&self.snap_id);
     }
 }

@@ -10,6 +10,7 @@
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter};
 use std::path::{Path, PathBuf};
+use std::sync::RwLock;
 
 use baras_types::history::ArchiveReport;
 
@@ -19,12 +20,82 @@ use crate::history::{HistoryHeader, mtime_secs};
 /// Combat logs are repetitive text; this level roughly matches 9 on size at
 /// half the time, and an archive is a one-off.
 const LEVEL: i32 = 6;
-const EXT: &str = "zst";
+pub(super) const EXT: &str = "zst";
 
+/// The user's archive folder; None = `<config dir>/archive`. Set from config
+/// at startup and when the setting changes.
+static ARCHIVE_DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
+
+/// Hands the user's archive folder to the parse worker, a separate process
+pub const ARCHIVE_DIR_ENV: &str = "BARAS_ARCHIVE_DIR";
+
+/// Adopt the archive folder the app passed in `ARCHIVE_DIR_ENV`, if any
+pub fn set_archive_dir_from_env() {
+    if let Some(dir) = archive_dir_from_env_value(std::env::var_os(ARCHIVE_DIR_ENV)) {
+        set_archive_dir(Some(dir));
+    }
+}
+
+fn archive_dir_from_env_value(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    value.filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+pub fn set_archive_dir(dir: Option<PathBuf>) {
+    *ARCHIVE_DIR.write().unwrap_or_else(|p| p.into_inner()) = dir;
+}
+
+/// `<config dir>/archive`, where archives live unless the user chose a folder
+pub fn default_archive_path() -> PathBuf {
+    crate::paths::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("archive")
+}
+
+/// Where archives live, without creating it
+pub fn archive_path() -> PathBuf {
+    ARCHIVE_DIR
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()
+        .unwrap_or_else(default_archive_path)
+}
+
+/// False when the folder is gone, e.g. on a drive that is unplugged
+pub fn archive_reachable() -> bool {
+    existing_archive_path().is_some()
+}
+
+/// The archive folder when it is safe and already exists, without creating it.
+pub fn existing_archive_path() -> Option<PathBuf> {
+    super::relocate::check_archive_folder(&archive_path())
+        .ok()
+        .filter(|dir| dir.is_dir())
+}
+
+/// The archive folder, ready for use
 pub fn archive_dir() -> io::Result<PathBuf> {
-    let dir = crate::paths::app_config_dir().join("archive");
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
+    let custom = ARCHIVE_DIR.read().unwrap_or_else(|p| p.into_inner()).clone();
+    let default = default_archive_path();
+    super::relocate::check_archive_folder(custom.as_deref().unwrap_or(&default))
+        .map_err(|err| io::Error::new(io::ErrorKind::PermissionDenied, err))?;
+    resolve_archive_dir(custom.as_deref(), default)
+}
+
+/// The default folder is created on demand. A folder the user chose must
+/// already exist (moving archives there creates it): recreating it would put
+/// archives on the wrong disk when its drive is not mounted.
+fn resolve_archive_dir(custom: Option<&Path>, default: PathBuf) -> io::Result<PathBuf> {
+    match custom {
+        Some(dir) if dir.is_dir() => Ok(dir.to_path_buf()),
+        Some(dir) => Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("archive folder {} is not available", dir.display()),
+        )),
+        None => {
+            fs::create_dir_all(&default)?;
+            Ok(default)
+        }
+    }
 }
 
 /// One compressed log on disk.
@@ -42,13 +113,24 @@ pub struct ArchivedLog {
 
 impl ArchivedLog {
     fn from_path(path: PathBuf) -> Option<Self> {
-        if path.extension().and_then(|x| x.to_str()) != Some(EXT) {
+        if !path
+            .file_name()?
+            .to_str()
+            .is_some_and(super::relocate::is_compressed_log_name)
+            || !fs::symlink_metadata(&path).ok()?.file_type().is_file()
+        {
             return None;
         }
         let filename = path.file_stem()?.to_str()?.to_owned();
         let meta = fs::metadata(&path).ok()?;
         let original_size = frame_content_size(&path);
-        Some(ArchivedLog { filename, compressed_size: meta.len(), original_size, mtime: mtime_secs(&meta), path })
+        Some(ArchivedLog {
+            filename,
+            compressed_size: meta.len(),
+            original_size,
+            mtime: mtime_secs(&meta),
+            path,
+        })
     }
 
     /// True when `header` was written from the log this archive holds: same
@@ -70,23 +152,34 @@ impl ArchivedLog {
 /// archive and `.restoring` in `log_dir`. Call at startup, before any
 /// archive or restore is in flight.
 pub fn sweep_partial(log_dir: &Path) {
+    if let Ok(dir) = archive_dir() {
+        sweep_partial_in(&dir, log_dir);
+    }
+}
+
+fn sweep_partial_in(archive: &Path, log_dir: &Path) {
     let stray = |dir: PathBuf, ext: &str| {
         let Ok(read) = fs::read_dir(dir) else { return };
         for e in read.flatten() {
             let path = e.path();
-            if path.extension().and_then(|x| x.to_str()) == Some(ext) && fs::remove_file(&path).is_ok() {
+            let is_partial = e
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with("combat_") && name.ends_with(ext));
+            if is_partial && e.file_type().is_ok_and(|kind| kind.is_file()) && fs::remove_file(&path).is_ok() {
                 tracing::info!(path = %path.display(), "Removed partial file");
             }
         }
     };
-    if let Ok(dir) = archive_dir() {
-        stray(dir, "tmp");
-    }
-    stray(log_dir.to_path_buf(), "restoring");
+    stray(archive.to_path_buf(), ".txt.zst.tmp");
+    stray(log_dir.to_path_buf(), ".restoring");
 }
 
 /// The archive of `filename`, if one exists.
 pub fn archived_log(filename: &str) -> Option<ArchivedLog> {
+    if Path::new(filename).file_name()?.to_str() != Some(filename) {
+        return None;
+    }
     ArchivedLog::from_path(archive_dir().ok()?.join(format!("{filename}.{EXT}")))
 }
 
@@ -100,13 +193,16 @@ fn frame_content_size(path: &Path) -> Option<u64> {
 
 /// Every log in the archive directory, unsorted.
 pub fn archived_logs() -> Vec<ArchivedLog> {
-    let Ok(dir) = archive_dir() else {
-        return Vec::new();
-    };
+    archive_dir().map(|dir| archived_logs_in(&dir)).unwrap_or_default()
+}
+
+fn archived_logs_in(dir: &Path) -> Vec<ArchivedLog> {
     let Ok(read) = fs::read_dir(dir) else {
         return Vec::new();
     };
-    read.flatten().filter_map(|e| ArchivedLog::from_path(e.path())).collect()
+    read.flatten()
+        .filter_map(|e| ArchivedLog::from_path(e.path()))
+        .collect()
 }
 
 /// A log compressed into the archive whose original is still in place.
@@ -127,7 +223,12 @@ pub fn compress_log(path: &Path) -> io::Result<Compressed> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "log has no filename"))?;
     let dest = archive_dir()?.join(format!("{filename}.{EXT}"));
     let (before, after) = compress(path, &dest)?;
-    Ok(Compressed { src: path.to_path_buf(), dest, before, after })
+    Ok(Compressed {
+        src: path.to_path_buf(),
+        dest,
+        before,
+        after,
+    })
 }
 
 /// Remove the original of a compressed log and move its index entries to
@@ -157,8 +258,29 @@ pub fn commit(lib: &mut LibraryMut<'_>, c: Compressed, report: &mut ArchiveRepor
 /// Decompress `filename` from the archive into `log_dir` and drop the archive
 /// copy. Refuses to overwrite an existing log.
 pub fn restore(lib: &mut LibraryMut<'_>, log_dir: &Path, filename: &str) -> io::Result<PathBuf> {
-    let src = archive_dir()?.join(format!("{filename}.{EXT}"));
+    restore_in(lib, &archive_dir()?, log_dir, filename)
+}
+
+fn restore_in(lib: &mut LibraryMut<'_>, archive: &Path, log_dir: &Path, filename: &str) -> io::Result<PathBuf> {
+    let name = Path::new(filename);
+    if name.file_name() != Some(name.as_os_str())
+        || !filename.starts_with("combat_")
+        || !filename.ends_with(".txt")
+        || log_dir.as_os_str().is_empty()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Expected a combat log basename and a configured log directory",
+        ));
+    }
+    let src = archive.join(format!("{filename}.{EXT}"));
     let dest = log_dir.join(filename);
+    if !fs::symlink_metadata(&src)?.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Expected a regular archived log",
+        ));
+    }
     if dest.exists() {
         return Err(io::Error::new(io::ErrorKind::AlreadyExists, "log already in directory"));
     }
@@ -175,18 +297,14 @@ pub fn restore(lib: &mut LibraryMut<'_>, log_dir: &Path, filename: &str) -> io::
 /// Inflate `src` to `dest` atomically, keeping the archive's mtime.
 fn decompress(src: &Path, dest: &Path) -> io::Result<()> {
     let mtime = fs::metadata(src)?.modified()?;
-    let tmp = dest.with_extension("restoring");
-    let result = (|| {
-        let mut out = BufWriter::new(File::create(&tmp)?);
+    let mut tmp = tempfile::NamedTempFile::new_in(dest.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    {
+        let mut out = BufWriter::new(tmp.as_file_mut());
         zstd::stream::copy_decode(BufReader::new(File::open(src)?), &mut out)?;
         let out = out.into_inner().map_err(|e| e.into_error())?;
         out.set_modified(mtime)?;
-        fs::rename(&tmp, dest)
-    })();
-    if let Err(e) = result {
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
     }
+    tmp.persist_noclobber(dest).map_err(|err| err.error)?;
     Ok(())
 }
 
@@ -195,22 +313,21 @@ fn decompress(src: &Path, dest: &Path) -> io::Result<()> {
 /// `restore` can hand it back.
 fn compress(src: &Path, dest: &Path) -> io::Result<(u64, u64)> {
     let meta = fs::metadata(src)?;
-    let tmp = dest.with_extension("zst.tmp");
-    let result = (|| {
-        // Pledging the size puts it in the frame header, so the Library can
-        // show what an archive saved without decompressing it
-        let mut enc = zstd::stream::Encoder::new(BufWriter::new(File::create(&tmp)?), LEVEL)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dest.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    {
+        // Pledge the original size so the library can show it without decompressing the log.
+        let mut enc = zstd::stream::Encoder::new(BufWriter::new(tmp.as_file_mut()), LEVEL)?;
         enc.set_pledged_src_size(Some(meta.len()))?;
         enc.include_contentsize(true)?;
         io::copy(&mut BufReader::new(File::open(src)?), &mut enc)?;
         let out = enc.finish()?.into_inner().map_err(|e| e.into_error())?;
         out.set_modified(meta.modified()?)?;
-        fs::rename(&tmp, dest)
-    })();
-    if let Err(e) = result {
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
     }
+    tmp.persist_noclobber(dest).map_err(|err| err.error)?;
     let after = fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
     Ok((meta.len(), after))
 }
+
+#[cfg(test)]
+#[path = "archive_tests.rs"]
+mod tests;

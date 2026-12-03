@@ -5,8 +5,12 @@
 use dioxus::prelude::*;
 use wasm_bindgen::{JsCast, prelude::*};
 
-use crate::api::{self, CombatLogFilters, CombatLogFindMatch, CombatLogRow, CombatLogSortColumn, GroupedEntityNames, NpcSpawn, SortDirection, TimeRange};
+use crate::api::{
+    self, CombatLogFilters, CombatLogFindMatch, CombatLogRow, CombatLogSortColumn, GroupedEntityNames, NpcSpawn,
+    SortDirection, TimeRange,
+};
 use crate::components::ability_icon::AbilityIcon;
+use crate::components::id_menu::CopyIdItem;
 use crate::components::mirror_names::{display_id, display_name};
 use crate::components::multi_select::{MultiSelect, plain_entries};
 use crate::types::CombatLogSessionState;
@@ -36,6 +40,15 @@ const EFFECT_ABILITYINTERRUPT: i64 = 836045448945482;
 const EFFECT_DEATH: i64 = 836045448945493;
 const EFFECT_REVIVED: i64 = 836045448945494;
 
+/// Rows whose effect is a real buff or debuff, not the event kind (damage and
+/// heal lines are ApplyEffect too)
+fn is_buff_effect(r: &CombatLogRow) -> bool {
+    matches!(
+        r.effect_type_id,
+        EFFECT_TYPE_APPLYEFFECT | EFFECT_TYPE_REMOVEEFFECT | EFFECT_TYPE_MODIFYCHARGES
+    ) && !matches!(r.effect_id, EFFECT_DAMAGE | EFFECT_HEAL)
+}
+
 // Defense type IDs
 const DEFENSE_SHIELD: i64 = 836045448945509;
 const DEFENSE_IMMUNE: i64 = 836045448945506;
@@ -60,6 +73,9 @@ pub struct CombatLogProps {
     /// Optional callback to update the parent's time range (e.g. from context menu)
     #[props(default)]
     pub on_range_change: Option<EventHandler<TimeRange>>,
+    /// Called each time a page load for the current filters has finished
+    #[props(default)]
+    pub on_ready: Option<EventHandler<()>>,
     /// European number format (swaps `.` and `,`)
     #[props(default)]
     pub european: bool,
@@ -80,10 +96,13 @@ fn format_time_absolute(timestamp_ms: i64) -> String {
     let secs = (total_secs % 60) as u32;
     let mins = ((total_secs / 60) % 60) as u32;
     let hours = ((total_secs / 3600) % 24) as u32;
-    format!("{hours:02}:{mins:02}:{secs:02}.{millis:03}")
+    crate::display::clock(
+        crate::display::clock_12h(),
+        hours,
+        mins,
+        &format!(":{secs:02}.{millis:03}"),
+    )
 }
-
-
 
 /// Get readable event type from effect_type_id and effect_id.
 fn readable_event_type(row: &CombatLogRow) -> &'static str {
@@ -125,9 +144,20 @@ fn format_mmss(secs: f32) -> String {
 
 /// Second-level dropdown that appears only when the filter names an NPC with several
 /// spawns: "All spawns" (the name) or one instance (`id:N`).
+fn set_resize_cursor(cursor: &str) {
+    if let Some(body) = web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.body())
+    {
+        let _ = body.style().set_property("cursor", cursor);
+    }
+}
+
 #[component]
 fn SpawnPicker(filter: Signal<Option<String>>, spawns: Vec<NpcSpawn>) -> Element {
-    let Some(name) = filter_base_name(&filter.read(), &spawns) else { return rsx! {} };
+    let Some(name) = filter_base_name(&filter.read(), &spawns) else {
+        return rsx! {};
+    };
     let mine: Vec<&NpcSpawn> = spawns.iter().filter(|s| s.name == name).collect();
     if mine.is_empty() {
         return rsx! {};
@@ -198,17 +228,6 @@ fn readable_defense_type(id: i64) -> &'static str {
     }
 }
 
-/// Format damage type to a shorter display name.
-fn format_damage_type(dmg_type: &str) -> &str {
-    match dmg_type {
-        "kinetic" => "kinetic",
-        "energy" => "energy",
-        "internal" => "internal",
-        "elemental" => "elemental",
-        _ => dmg_type,
-    }
-}
-
 /// Get CSS class for row based on content.
 fn row_class(row: &CombatLogRow, highlighted_row_idx: Option<u64>) -> String {
     let mut classes = vec!["log-row"];
@@ -264,12 +283,12 @@ pub fn CombatLog(props: CombatLogProps) -> Element {
     let format_number = move |n: i32| formatting::format_thousands_eu(&formatting::format_thousands(n), eu);
 
     // Mirror props into signals for reactivity
-    let mut time_range_signal = use_signal(|| props.time_range.clone());
+    let mut time_range_signal = use_signal(|| props.time_range);
     let mut encounter_idx_signal = use_signal(|| props.encounter_idx);
 
     // Update signals when props change (runs on every render with new props)
     if *time_range_signal.read() != props.time_range {
-        time_range_signal.set(props.time_range.clone());
+        time_range_signal.set(props.time_range);
     }
     if *encounter_idx_signal.read() != props.encounter_idx {
         encounter_idx_signal.set(props.encounter_idx);
@@ -281,17 +300,24 @@ pub fn CombatLog(props: CombatLogProps) -> Element {
     // - Skip all restore if initial_target override is set (death tracker click)
     let mut state = props.state;
     let should_restore_filters = props.initial_target.is_none();
-    let should_restore_position = props.initial_target.is_none()
-        && state.peek().encounter_idx == props.encounter_idx;
+    let should_restore_position = props.initial_target.is_none() && state.peek().encounter_idx == props.encounter_idx;
 
     // Filter state - restore from saved state (persists across encounters)
     let mut source_filter = use_signal(|| {
-        if should_restore_filters { state.peek().source_filter.clone() } else { None }
+        if should_restore_filters {
+            state.peek().source_filter.clone()
+        } else {
+            None
+        }
     });
     let mut target_filter = use_signal(|| {
         if let Some(ref target) = props.initial_target {
             Some(target.clone())
-        } else if should_restore_filters { state.peek().target_filter.clone() } else { None }
+        } else if should_restore_filters {
+            state.peek().target_filter.clone()
+        } else {
+            None
+        }
     });
     // Search text persists across encounters (like source/target filters)
     let mut search_text = use_signal(|| {
@@ -304,11 +330,22 @@ pub fn CombatLog(props: CombatLogProps) -> Element {
 
     // Event type filter checkboxes (persist across encounters)
     // Event categories shown; empty = all
-    let mut event_categories =
-        use_signal(|| if should_restore_filters { state.peek().event_categories.clone() } else { Vec::new() });
+    let mut event_categories = use_signal(|| {
+        if should_restore_filters {
+            state.peek().event_categories.clone()
+        } else {
+            Vec::new()
+        }
+    });
 
     // Show IDs toggle - NOW PERSISTED!
-    let mut show_ids = use_signal(|| if should_restore_filters { state.peek().show_ids } else { true });
+    let mut show_ids = use_signal(|| {
+        if should_restore_filters {
+            state.peek().show_ids
+        } else {
+            true
+        }
+    });
 
     // Time format toggle: false = M:SS.dd (relative), true = total seconds
     let mut show_absolute_time = use_signal(|| false);
@@ -336,30 +373,37 @@ pub fn CombatLog(props: CombatLogProps) -> Element {
     // Data state
     let mut rows = use_signal(Vec::<CombatLogRow>::new);
     let mut total_count = use_signal(|| 0u64);
+    let mut count_loaded = use_signal(|| false);
     let mut source_names = use_signal(GroupedEntityNames::default);
     let mut target_names = use_signal(GroupedEntityNames::default);
 
     // Virtual scroll state - only restore on same-encounter revisit
     let mut scroll_top = use_signal(|| {
-        if should_restore_position { state.peek().scroll_offset } else { 0.0 }
+        if should_restore_position {
+            state.peek().scroll_offset
+        } else {
+            0.0
+        }
     });
 
     // Track whether we need to restore DOM scroll position after first data load
     let mut needs_scroll_restore = use_signal(|| should_restore_position && state.peek().scroll_offset > 0.0);
 
-    // Column widths for resizable columns (in pixels)
-    let mut col_time = use_signal(|| 70.0f64);
-    let mut col_source = use_signal(|| 110.0f64);
-    let mut col_type = use_signal(|| 90.0f64);
-    let mut col_target = use_signal(|| 110.0f64);
-    let mut col_ability = use_signal(|| 200.0f64);
-    let mut col_effect = use_signal(|| 200.0f64);
-    let mut col_value = use_signal(|| 70.0f64);
-    let mut col_abs = use_signal(|| 70.0f64);
-    let mut col_over = use_signal(|| 70.0f64);
-    let mut col_mit = use_signal(|| 60.0f64);
-    let mut col_dmg_type = use_signal(|| 65.0f64);
-    let mut col_threat = use_signal(|| 70.0f64);
+    // Column widths for resizable columns (in pixels); defaults are sized for
+    // 16px text and scale with the root font size
+    let scale = use_hook(|| crate::utils::rem_px() / 16.0);
+    let mut col_time = use_signal(|| 70.0 * scale);
+    let mut col_source = use_signal(|| 110.0 * scale);
+    let mut col_type = use_signal(|| 90.0 * scale);
+    let mut col_target = use_signal(|| 110.0 * scale);
+    let mut col_ability = use_signal(|| 200.0 * scale);
+    let mut col_effect = use_signal(|| 200.0 * scale);
+    let mut col_value = use_signal(|| 70.0 * scale);
+    let mut col_abs = use_signal(|| 70.0 * scale);
+    let mut col_over = use_signal(|| 70.0 * scale);
+    let mut col_mit = use_signal(|| 60.0 * scale);
+    let mut col_dmg_type = use_signal(|| 65.0 * scale);
+    let mut col_threat = use_signal(|| 70.0 * scale);
 
     // Column resize dragging state
     let mut resizing_col = use_signal(|| None::<usize>);
@@ -417,10 +461,12 @@ pub fn CombatLog(props: CombatLogProps) -> Element {
     use_effect(move || {
         let idx = *encounter_idx_signal.read();
         spawn(async move {
-            if let Some(sources) = api::query_source_names(idx).await {
+            let (sources, targets) =
+                futures_util::future::join(api::query_source_names(idx), api::query_target_names(idx)).await;
+            if let Some(sources) = sources {
                 source_names.set(sources);
             }
-            if let Some(targets) = api::query_target_names(idx).await {
+            if let Some(targets) = targets {
                 target_names.set(targets);
             }
         });
@@ -433,17 +479,16 @@ pub fn CombatLog(props: CombatLogProps) -> Element {
     };
 
     // Load data when filters, time range, sort, or encounter change
+    let on_ready = props.on_ready;
+    // Encounter the painted rows belong to; keys them so a new fight's fade in
+    let mut rows_encounter = use_signal(|| props.encounter_idx);
     use_effect(move || {
         let idx = *encounter_idx_signal.read();
-        let tr = time_range_signal.read().clone();
+        let tr = *time_range_signal.read();
         let source = source_filter.read().clone();
         let target = target_filter.read().clone();
         let search = search_debounce.read().clone();
-        let search_opt = if search.is_empty() {
-            None
-        } else {
-            Some(search)
-        };
+        let search_opt = if search.is_empty() { None } else { Some(search) };
         let event_filters = build_event_filters();
         let sort_col = *log_sort_column.read();
         let sort_dir = *log_sort_direction.read();
@@ -460,36 +505,40 @@ pub fn CombatLog(props: CombatLogProps) -> Element {
                 Some(&tr)
             };
 
-            // Get total count
-            if let Some(count) = api::query_combat_log_count(
-                idx,
-                source.as_deref(),
-                target.as_deref(),
-                search_opt.as_deref(),
-                tr_opt,
-                event_filters.as_ref(),
+            // Count and first page are independent, so they are requested together
+            let (count, data) = futures_util::future::join(
+                api::query_combat_log_count(
+                    idx,
+                    source.as_deref(),
+                    target.as_deref(),
+                    search_opt.as_deref(),
+                    tr_opt,
+                    event_filters.as_ref(),
+                ),
+                api::query_combat_log(
+                    idx,
+                    load_offset,
+                    PAGE_SIZE,
+                    source.as_deref(),
+                    target.as_deref(),
+                    search_opt.as_deref(),
+                    tr_opt,
+                    event_filters.as_ref(),
+                    sort_col,
+                    sort_dir,
+                ),
             )
-            .await
-            {
+            .await;
+            if let Some(count) = count {
                 total_count.set(count);
+                count_loaded.set(true);
             }
-
-            // Load page at computed offset
-            if let Some(data) = api::query_combat_log(
-                idx,
-                load_offset,
-                PAGE_SIZE,
-                source.as_deref(),
-                target.as_deref(),
-                search_opt.as_deref(),
-                tr_opt,
-                event_filters.as_ref(),
-                sort_col,
-                sort_dir,
-            )
-            .await
-            {
+            if let Some(data) = data {
                 rows.set(data);
+                rows_encounter.set(idx);
+            }
+            if let Some(on_ready) = on_ready {
+                on_ready.call(());
             }
         });
     });
@@ -498,11 +547,11 @@ pub fn CombatLog(props: CombatLogProps) -> Element {
     use_effect(move || {
         let rows_loaded = !rows.read().is_empty();
         let needs_restore = *needs_scroll_restore.peek();
-        
+
         if rows_loaded && needs_restore {
             needs_scroll_restore.set(false);
             let saved_scroll = *scroll_top.peek();
-            
+
             if let Some(window) = web_sys::window()
                 && let Some(doc) = window.document()
                 && let Some(elem) = doc.get_element_by_id("combat-log-scroll")
@@ -542,15 +591,11 @@ pub fn CombatLog(props: CombatLogProps) -> Element {
     use_effect(move || {
         let find = find_debounce.read().clone();
         let idx = *encounter_idx_signal.read();
-        let tr = time_range_signal.read().clone();
+        let tr = *time_range_signal.read();
         let source = source_filter.read().clone();
         let target = target_filter.read().clone();
         let search = search_debounce.read().clone();
-        let search_opt = if search.is_empty() {
-            None
-        } else {
-            Some(search)
-        };
+        let search_opt = if search.is_empty() { None } else { Some(search) };
         let event_filters = build_event_filters();
         let sort_col = *log_sort_column.read();
         let sort_dir = *log_sort_direction.read();
@@ -602,7 +647,6 @@ pub fn CombatLog(props: CombatLogProps) -> Element {
             }
         });
     });
-
 
     // Continuously sync state back to parent - this ensures all state persists
     // Using .read() on all values creates subscriptions so this runs on ANY change
@@ -657,7 +701,7 @@ pub fn CombatLog(props: CombatLogProps) -> Element {
         let need_load = start_idx < offset || end_idx > offset + rows_len;
 
         if need_load && rows_len > 0 {
-            let tr = time_range_signal.read().clone();
+            let tr = *time_range_signal.read();
             let source = source_filter.read().clone();
             let target = target_filter.read().clone();
             let search = search_debounce.read().clone();
@@ -667,11 +711,7 @@ pub fn CombatLog(props: CombatLogProps) -> Element {
             let sort_dir = *log_sort_direction.peek();
 
             spawn(async move {
-                let search_opt = if search.is_empty() {
-                    None
-                } else {
-                    Some(search)
-                };
+                let search_opt = if search.is_empty() { None } else { Some(search) };
                 let tr_opt = if tr.start == 0.0 && tr.end == 0.0 {
                     None
                 } else {
@@ -723,6 +763,33 @@ pub fn CombatLog(props: CombatLogProps) -> Element {
     let show_ids_val = *show_ids.read();
     let absolute_time = *show_absolute_time.read();
     let highlighted_row_idx = *highlighted_row.read();
+    // Step to the next/previous Find match, wrapping, and centre it in the viewport
+    let mut find_step = move |forward: bool| {
+        let matches_vec = find_matches.read().clone();
+        if matches_vec.is_empty() {
+            return;
+        }
+        let current = *find_current_idx.read();
+        let idx = if forward {
+            (current + 1) % matches_vec.len()
+        } else {
+            current.checked_sub(1).unwrap_or(matches_vec.len() - 1)
+        };
+        let m = &matches_vec[idx];
+        find_current_idx.set(idx);
+        highlighted_row.set(Some(m.row_idx));
+
+        if let Some(window) = web_sys::window()
+            && let Some(doc) = window.document()
+            && let Some(elem) = doc.get_element_by_id("combat-log-scroll")
+            && let Some(html_elem) = elem.dyn_ref::<web_sys::HtmlElement>()
+        {
+            let container_h = html_elem.client_height() as f64;
+            let scroll_y = (m.pos as f64 * ROW_HEIGHT) - (container_h / 2.0) + (ROW_HEIGHT / 2.0);
+            elem.set_scroll_top(scroll_y.max(0.0) as i32);
+        }
+    };
+
     let find_match_count = find_matches.read().len();
     let active_sort_col = *log_sort_column.read();
     let active_sort_dir = *log_sort_direction.read();
@@ -779,40 +846,40 @@ pub fn CombatLog(props: CombatLogProps) -> Element {
         let Some(window) = web_sys::window() else { return };
         let Some(document) = window.document() else { return };
 
-        let on_mousemove =
-            Closure::<dyn FnMut(web_sys::MouseEvent)>::new(move |e: web_sys::MouseEvent| {
-                let Ok(col_guard) = resizing_col.try_read() else { return };
-                let Some(col_idx) = *col_guard else { return };
-                drop(col_guard);
+        let on_mousemove = Closure::<dyn FnMut(web_sys::MouseEvent)>::new(move |e: web_sys::MouseEvent| {
+            let Ok(col_guard) = resizing_col.try_read() else { return };
+            let Some(col_idx) = *col_guard else { return };
+            drop(col_guard);
 
-                let start_x = *resize_start_x.peek();
-                let start_w = *resize_start_width.peek();
-                let new_width = (start_w + e.client_x() as f64 - start_x).max(40.0);
-                match col_idx {
-                    0 => col_time.set(new_width),
-                    1 => col_source.set(new_width),
-                    2 => col_type.set(new_width),
-                    3 => col_target.set(new_width),
-                    4 => col_ability.set(new_width),
-                    5 => col_effect.set(new_width),
-                    6 => col_value.set(new_width),
-                    7 => col_abs.set(new_width),
-                    8 => col_over.set(new_width),
-                    9 => col_mit.set(new_width),
-                    10 => col_dmg_type.set(new_width),
-                    11 => col_threat.set(new_width),
-                    _ => {}
-                }
-            });
+            let start_x = *resize_start_x.peek();
+            let start_w = *resize_start_width.peek();
+            let new_width = (start_w + e.client_x() as f64 - start_x).max(40.0);
+            match col_idx {
+                0 => col_time.set(new_width),
+                1 => col_source.set(new_width),
+                2 => col_type.set(new_width),
+                3 => col_target.set(new_width),
+                4 => col_ability.set(new_width),
+                5 => col_effect.set(new_width),
+                6 => col_value.set(new_width),
+                7 => col_abs.set(new_width),
+                8 => col_over.set(new_width),
+                9 => col_mit.set(new_width),
+                10 => col_dmg_type.set(new_width),
+                11 => col_threat.set(new_width),
+                _ => {}
+            }
+        });
 
-        let on_mouseup =
-            Closure::<dyn FnMut(web_sys::MouseEvent)>::new(move |_e: web_sys::MouseEvent| {
-                let Ok(col_guard) = resizing_col.try_read() else { return };
-                if col_guard.is_none() { return };
-                drop(col_guard);
-                let _ = resizing_col.try_write().map(|mut w| *w = None);
-                let _ = js_sys::eval("document.body.style.cursor=''");
-            });
+        let on_mouseup = Closure::<dyn FnMut(web_sys::MouseEvent)>::new(move |_e: web_sys::MouseEvent| {
+            let Ok(col_guard) = resizing_col.try_read() else { return };
+            if col_guard.is_none() {
+                return;
+            };
+            drop(col_guard);
+            let _ = resizing_col.try_write().map(|mut w| *w = None);
+            set_resize_cursor("");
+        });
 
         let move_func = on_mousemove.as_ref().unchecked_ref::<js_sys::Function>().clone();
         let up_func = on_mouseup.as_ref().unchecked_ref::<js_sys::Function>().clone();
@@ -950,79 +1017,28 @@ pub fn CombatLog(props: CombatLogProps) -> Element {
                             placeholder: "Find...",
                             value: "{find_text}",
                             oninput: move |e| find_text.set(e.value()),
+                            onkeydown: move |e| if e.key() == Key::Enter { find_step(!e.modifiers().shift()) },
                         }
                         button {
                             class: "find-nav-btn",
                             r#type: "button",
                             disabled: find_match_count == 0,
-                            onclick: move |_| {
-                                // Clone data out of signals to avoid borrow issues
-                                let matches_vec = find_matches.read().clone();
-                                if matches_vec.is_empty() {
-                                    return;
-                                }
-                                let current = *find_current_idx.read();
-                                let prev = if current == 0 {
-                                    matches_vec.len().saturating_sub(1)
-                                } else {
-                                    current - 1
-                                };
-                                let m = &matches_vec[prev];
-
-                                // Now update state
-                                find_current_idx.set(prev);
-                                highlighted_row.set(Some(m.row_idx));
-
-                                // Scroll to center match in viewport
-                                if let Some(window) = web_sys::window()
-                                    && let Some(doc) = window.document()
-                                    && let Some(elem) = doc.get_element_by_id("combat-log-scroll")
-                                    && let Some(html_elem) = elem.dyn_ref::<web_sys::HtmlElement>()
-                                {
-                                    let container_h = html_elem.client_height() as f64;
-                                    let scroll_y = (m.pos as f64 * ROW_HEIGHT) - (container_h / 2.0) + (ROW_HEIGHT / 2.0);
-                                    elem.set_scroll_top(scroll_y.max(0.0) as i32);
-                                }
-                            },
+                            title: "Previous match (Shift+Enter)",
+                            onclick: move |_| find_step(false),
                             "▲"
                         }
                         button {
                             class: "find-nav-btn",
                             r#type: "button",
                             disabled: find_match_count == 0,
-                            onclick: move |_| {
-                                // Clone data out of signals to avoid borrow issues
-                                let matches_vec = find_matches.read().clone();
-                                if matches_vec.is_empty() {
-                                    return;
-                                }
-                                let current = *find_current_idx.read();
-                                let next = if current + 1 >= matches_vec.len() {
-                                    0
-                                } else {
-                                    current + 1
-                                };
-                                let m = &matches_vec[next];
-
-                                // Now update state
-                                find_current_idx.set(next);
-                                highlighted_row.set(Some(m.row_idx));
-
-                                // Scroll to center match in viewport
-                                if let Some(window) = web_sys::window()
-                                    && let Some(doc) = window.document()
-                                    && let Some(elem) = doc.get_element_by_id("combat-log-scroll")
-                                    && let Some(html_elem) = elem.dyn_ref::<web_sys::HtmlElement>()
-                                {
-                                    let container_h = html_elem.client_height() as f64;
-                                    let scroll_y = (m.pos as f64 * ROW_HEIGHT) - (container_h / 2.0) + (ROW_HEIGHT / 2.0);
-                                    elem.set_scroll_top(scroll_y.max(0.0) as i32);
-                                }
-                            },
+                            title: "Next match (Enter)",
+                            onclick: move |_| find_step(true),
                             "▼"
                         }
                         if find_match_count > 0 {
                             span { class: "find-count", "{find_idx + 1}/{find_match_count}" }
+                        } else if !find_debounce.read().is_empty() && *find_debounce.read() == *find_text.read() {
+                            span { class: "find-count", "No matches" }
                         }
                     }
 
@@ -1128,49 +1144,53 @@ pub fn CombatLog(props: CombatLogProps) -> Element {
 
                     div { class: "log-cell log-time sortable", style: "width: {col_time}px; min-width: {col_time}px;", onclick: move |_| on_sort_click(CombatLogSortColumn::Time),
                         "Time{sort_ind_time}"
-                        div { class: "log-resize-handle", onmousedown: move |e| { e.prevent_default(); resizing_col.set(Some(0)); resize_start_x.set(e.client_coordinates().x); resize_start_width.set(*col_time.read()); let _ = js_sys::eval("document.body.style.cursor='col-resize'"); } }
+                        div { class: "log-resize-handle", onmousedown: move |e| { e.prevent_default(); resizing_col.set(Some(0)); resize_start_x.set(e.client_coordinates().x); resize_start_width.set(*col_time.read()); set_resize_cursor("col-resize"); } }
                     }
                     div { class: "log-cell log-source sortable", style: "width: {col_source}px; min-width: {col_source}px;", onclick: move |_| on_sort_click(CombatLogSortColumn::Source),
                         "Source{sort_ind_source}"
-                        div { class: "log-resize-handle", onmousedown: move |e| { e.prevent_default(); resizing_col.set(Some(1)); resize_start_x.set(e.client_coordinates().x); resize_start_width.set(*col_source.read()); let _ = js_sys::eval("document.body.style.cursor='col-resize'"); } }
+                        div { class: "log-resize-handle", onmousedown: move |e| { e.prevent_default(); resizing_col.set(Some(1)); resize_start_x.set(e.client_coordinates().x); resize_start_width.set(*col_source.read()); set_resize_cursor("col-resize"); } }
                     }
-                    div { class: "log-cell log-type sortable", style: "width: {col_type}px; min-width: {col_type}px;", onclick: move |_| on_sort_click(CombatLogSortColumn::Type),
+                    div { class: "log-cell log-type sortable", style: "width: {col_type}px; min-width: {col_type}px;", title: "Event type", onclick: move |_| on_sort_click(CombatLogSortColumn::Type),
                         "Type{sort_ind_type}"
-                        div { class: "log-resize-handle", onmousedown: move |e| { e.prevent_default(); resizing_col.set(Some(2)); resize_start_x.set(e.client_coordinates().x); resize_start_width.set(*col_type.read()); let _ = js_sys::eval("document.body.style.cursor='col-resize'"); } }
+                        div { class: "log-resize-handle", onmousedown: move |e| { e.prevent_default(); resizing_col.set(Some(2)); resize_start_x.set(e.client_coordinates().x); resize_start_width.set(*col_type.read()); set_resize_cursor("col-resize"); } }
                     }
                     div { class: "log-cell log-target sortable", style: "width: {col_target}px; min-width: {col_target}px;", onclick: move |_| on_sort_click(CombatLogSortColumn::Target),
                         "Target{sort_ind_target}"
-                        div { class: "log-resize-handle", onmousedown: move |e| { e.prevent_default(); resizing_col.set(Some(3)); resize_start_x.set(e.client_coordinates().x); resize_start_width.set(*col_target.read()); let _ = js_sys::eval("document.body.style.cursor='col-resize'"); } }
+                        div { class: "log-resize-handle", onmousedown: move |e| { e.prevent_default(); resizing_col.set(Some(3)); resize_start_x.set(e.client_coordinates().x); resize_start_width.set(*col_target.read()); set_resize_cursor("col-resize"); } }
                     }
                     div { class: "log-cell log-ability sortable", style: "width: {col_ability}px; min-width: {col_ability}px;", onclick: move |_| on_sort_click(CombatLogSortColumn::Ability),
                         "Ability{sort_ind_ability}"
-                        div { class: "log-resize-handle", onmousedown: move |e| { e.prevent_default(); resizing_col.set(Some(4)); resize_start_x.set(e.client_coordinates().x); resize_start_width.set(*col_ability.read()); let _ = js_sys::eval("document.body.style.cursor='col-resize'"); } }
+                        div { class: "log-resize-handle", onmousedown: move |e| { e.prevent_default(); resizing_col.set(Some(4)); resize_start_x.set(e.client_coordinates().x); resize_start_width.set(*col_ability.read()); set_resize_cursor("col-resize"); } }
                     }
                     div { class: "log-cell log-effect sortable", style: "width: {col_effect}px; min-width: {col_effect}px;", onclick: move |_| on_sort_click(CombatLogSortColumn::Effect),
                         "Effect{sort_ind_effect}"
-                        div { class: "log-resize-handle", onmousedown: move |e| { e.prevent_default(); resizing_col.set(Some(5)); resize_start_x.set(e.client_coordinates().x); resize_start_width.set(*col_effect.read()); let _ = js_sys::eval("document.body.style.cursor='col-resize'"); } }
+                        div { class: "log-resize-handle", onmousedown: move |e| { e.prevent_default(); resizing_col.set(Some(5)); resize_start_x.set(e.client_coordinates().x); resize_start_width.set(*col_effect.read()); set_resize_cursor("col-resize"); } }
                     }
                     div { class: "log-cell log-value sortable", style: "width: {col_value}px; min-width: {col_value}px;", onclick: move |_| on_sort_click(CombatLogSortColumn::Value),
                         "Value{sort_ind_value}"
-                        div { class: "log-resize-handle", onmousedown: move |e| { e.prevent_default(); resizing_col.set(Some(6)); resize_start_x.set(e.client_coordinates().x); resize_start_width.set(*col_value.read()); let _ = js_sys::eval("document.body.style.cursor='col-resize'"); } }
+                        div { class: "log-resize-handle", onmousedown: move |e| { e.prevent_default(); resizing_col.set(Some(6)); resize_start_x.set(e.client_coordinates().x); resize_start_width.set(*col_value.read()); set_resize_cursor("col-resize"); } }
                     }
-                    div { class: "log-cell log-absorbed sortable", style: "width: {col_abs}px; min-width: {col_abs}px;", onclick: move |_| on_sort_click(CombatLogSortColumn::Absorbed),
+                    div { class: "log-cell log-absorbed sortable", style: "width: {col_abs}px; min-width: {col_abs}px;", title: "Absorbed by shields", onclick: move |_| on_sort_click(CombatLogSortColumn::Absorbed),
                         "Abs{sort_ind_abs}"
-                        div { class: "log-resize-handle", onmousedown: move |e| { e.prevent_default(); resizing_col.set(Some(7)); resize_start_x.set(e.client_coordinates().x); resize_start_width.set(*col_abs.read()); let _ = js_sys::eval("document.body.style.cursor='col-resize'"); } }
+                        div { class: "log-resize-handle", onmousedown: move |e| { e.prevent_default(); resizing_col.set(Some(7)); resize_start_x.set(e.client_coordinates().x); resize_start_width.set(*col_abs.read()); set_resize_cursor("col-resize"); } }
                     }
                     div { class: "log-cell log-overheal log-overheal-header sortable", style: "width: {col_over}px; min-width: {col_over}px;", title: "Overheal", onclick: move |_| on_sort_click(CombatLogSortColumn::Overheal),
                         "Over{sort_ind_over}"
-                        div { class: "log-resize-handle", onmousedown: move |e| { e.prevent_default(); resizing_col.set(Some(8)); resize_start_x.set(e.client_coordinates().x); resize_start_width.set(*col_over.read()); let _ = js_sys::eval("document.body.style.cursor='col-resize'"); } }
+                        div { class: "log-resize-handle", onmousedown: move |e| { e.prevent_default(); resizing_col.set(Some(8)); resize_start_x.set(e.client_coordinates().x); resize_start_width.set(*col_over.read()); set_resize_cursor("col-resize"); } }
                     }
-                    div { class: "log-cell log-mitigation", style: "width: {col_mit}px; min-width: {col_mit}px;",
+                    div { class: "log-cell log-mitigation", style: "width: {col_mit}px; min-width: {col_mit}px;", title: "Mitigation: miss, dodge, parry, shield, resist, immune",
                         "Mit"
-                        div { class: "log-resize-handle", onmousedown: move |e| { e.prevent_default(); resizing_col.set(Some(9)); resize_start_x.set(e.client_coordinates().x); resize_start_width.set(*col_mit.read()); let _ = js_sys::eval("document.body.style.cursor='col-resize'"); } }
+                        div { class: "log-resize-handle", onmousedown: move |e| { e.prevent_default(); resizing_col.set(Some(9)); resize_start_x.set(e.client_coordinates().x); resize_start_width.set(*col_mit.read()); set_resize_cursor("col-resize"); } }
                     }
-                    div { class: "log-cell log-dmg-type", style: "width: {col_dmg_type}px; min-width: {col_dmg_type}px;",
-                        "Type"
-                        div { class: "log-resize-handle", onmousedown: move |e| { e.prevent_default(); resizing_col.set(Some(10)); resize_start_x.set(e.client_coordinates().x); resize_start_width.set(*col_dmg_type.read()); let _ = js_sys::eval("document.body.style.cursor='col-resize'"); } }
+                    div { class: "log-cell log-dmg-type", style: "width: {col_dmg_type}px; min-width: {col_dmg_type}px;", title: "Damage type",
+                        "Dmg"
+                        div { class: "log-resize-handle", onmousedown: move |e| { e.prevent_default(); resizing_col.set(Some(10)); resize_start_x.set(e.client_coordinates().x); resize_start_width.set(*col_dmg_type.read()); set_resize_cursor("col-resize"); } }
                     }
                     div { class: "log-cell log-threat sortable", style: "width: {col_threat}px; min-width: {col_threat}px;", onclick: move |_| on_sort_click(CombatLogSortColumn::Threat), "Threat{sort_ind_threat}" }
+                }
+
+                if count_loaded() && total == 0 {
+                    div { class: "uptime-empty", "No events match these filters" }
                 }
 
                 // Virtual scroll container
@@ -1179,7 +1199,10 @@ pub fn CombatLog(props: CombatLogProps) -> Element {
                     style: "height: {total_height}px; position: relative;",
 
                     // Rendered rows
+                    for nav in [rows_encounter()] {
                     div {
+                        key: "{nav:?}",
+                        class: "fade-in",
                         style: "position: absolute; top: {start_idx as f64 * ROW_HEIGHT}px; width: 100%;",
                         for row in visible_rows.iter() {
                             {
@@ -1193,9 +1216,9 @@ pub fn CombatLog(props: CombatLogProps) -> Element {
                                     e.prevent_default();
                                     context_menu_row.set(Some(row_for_menu.clone()));
                                     // Capture selection now before menu interaction clears it
-                                    let sel = js_sys::eval("window.getSelection()?.toString() || ''")
-                                        .ok()
-                                        .and_then(|v| v.as_string())
+                                    let sel = web_sys::window()
+                                        .and_then(|window| window.get_selection().ok().flatten())
+                                        .and_then(|selection| selection.to_string().as_string())
                                         .unwrap_or_default();
                                     context_menu_selection.set(sel);
                                     context_menu_pos.set(Some((e.client_coordinates().x, e.client_coordinates().y)));
@@ -1238,13 +1261,13 @@ pub fn CombatLog(props: CombatLogProps) -> Element {
                                 }
                                 div { class: "log-cell log-effect", style: "width: {col_effect}px; min-width: {col_effect}px;",
                                     if row.effect_id != 0 {
-                                        AbilityIcon { key: "{row.effect_id}", ability_id: row.effect_id, size: 16 }
+                                        AbilityIcon { key: "{row.effect_id}", ability_id: display_id(row.effect_id), size: 16 }
                                     }
                                     if show_ids_val && row.effect_id != 0 {
                                         span { class: "log-id-prefix", "[{row.effect_id}] " }
                                     }
                                     if !row.effect_name.is_empty() {
-                                        "{row.effect_name}"
+                                        "{display_name(row.effect_id, &row.effect_name)}"
                                     }
                                 }
                                 div { class: "log-cell log-value", style: "width: {col_value}px; min-width: {col_value}px;",
@@ -1254,7 +1277,7 @@ pub fn CombatLog(props: CombatLogProps) -> Element {
                                 div { class: "log-cell log-absorbed", style: "width: {col_abs}px; min-width: {col_abs}px;", "{format_number(row.absorbed)}" }
                                 div { class: "log-cell log-overheal", style: "width: {col_over}px; min-width: {col_over}px;", "{format_number(row.overheal)}" }
                                 div { class: "log-cell log-mitigation", style: "width: {col_mit}px; min-width: {col_mit}px;", "{readable_defense_type(row.defense_type_id)}" }
-                                div { class: "log-cell log-dmg-type", style: "width: {col_dmg_type}px; min-width: {col_dmg_type}px;", "{format_damage_type(&row.damage_type)}" }
+                                div { class: "log-cell log-dmg-type", style: "width: {col_dmg_type}px; min-width: {col_dmg_type}px;", "{row.damage_type}" }
                                 div { class: "log-cell log-threat", style: "width: {col_threat}px; min-width: {col_threat}px;",
                                     {
                                         let threat_str = if row.threat != 0.0 {
@@ -1270,6 +1293,7 @@ pub fn CombatLog(props: CombatLogProps) -> Element {
                             } // let row_time block
                         }
                     }
+                    }
                 }
             }
 
@@ -1277,20 +1301,19 @@ pub fn CombatLog(props: CombatLogProps) -> Element {
             if let Some((x, y)) = *context_menu_pos.read() {
                 // Transparent backdrop for click-outside dismissal
                 div {
-                    style: "position: fixed; top: 0; left: 0; width: 100%; height: 100%; z-index: 999;",
+                    class: "context-menu-backdrop",
                     onclick: move |_| context_menu_pos.set(None),
                 }
                 div {
                     class: "log-context-menu",
-                    style: "position: fixed; left: {x}px; top: {y}px; z-index: 1000;",
+                    // Kept inside the window when opened near its right or bottom edge
+                    style: "position: fixed; left: min({x}px, calc(100vw - 17em)); top: min({y}px, calc(100vh - 20em)); z-index: 1000;",
                     div {
                         class: "context-menu-item",
                         onclick: move |_| {
                             let sel = context_menu_selection.read().clone();
                             if !sel.is_empty() {
-                                // Escape for JS string literal: backslash, backtick, ${
-                                let escaped = sel.replace('\\', "\\\\").replace('`', "\\`").replace("${", "\\${");
-                                let _ = js_sys::eval(&format!("navigator.clipboard.writeText(`{escaped}`)"));
+                                crate::utils::copy_to_clipboard(&sel);
                             }
                             context_menu_pos.set(None);
                         },
@@ -1302,6 +1325,15 @@ pub fn CombatLog(props: CombatLogProps) -> Element {
                             let tgt_val = entity_filter_value(&r.target_name, r.target_id, &targets_grouped.npc_spawns);
                             let src_label = if src_val.starts_with("id:") { "this instance".to_string() } else { r.source_name.clone() };
                             let tgt_label = if tgt_val.starts_with("id:") { "this instance".to_string() } else { r.target_name.clone() };
+                            // NPCs by their template id (what definitions match on), players by instance
+                            let entity_id = |class_id: i64, id: i64| if class_id != 0 { class_id } else { id };
+                            let copy_ids: Vec<(&str, i64)> = [
+                                ("Copy source ID", if r.source_name.is_empty() { 0 } else { entity_id(r.source_class_id, r.source_id) }),
+                                ("Copy target ID", if r.target_name.is_empty() { 0 } else { entity_id(r.target_class_id, r.target_id) }),
+                                ("Copy ability ID", r.ability_id),
+                                // Only buffs and debuffs: other rows carry the generic event's id (Damage, AbilityActivate, …)
+                                ("Copy effect ID", if is_buff_effect(r) { r.effect_id } else { 0 }),
+                            ].into_iter().filter(|(_, id)| *id != 0).collect();
                             rsx! {
                                 if !r.source_name.is_empty() {
                                     div {
@@ -1321,6 +1353,12 @@ pub fn CombatLog(props: CombatLogProps) -> Element {
                                             context_menu_pos.set(None);
                                         },
                                         "Filter target: {tgt_label}"
+                                    }
+                                }
+                                if !copy_ids.is_empty() {
+                                    div { class: "context-menu-divider" }
+                                    for (label, id) in copy_ids {
+                                        CopyIdItem { label, id, on_done: move |_| context_menu_pos.set(None) }
                                     }
                                 }
                             }

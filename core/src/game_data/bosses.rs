@@ -2,6 +2,14 @@
 //!
 //! Provides lookup from entity IDs to boss/encounter information.
 //! Data sourced from Orbs SWTOR Combat Parser.
+//!
+//! **Deprecated as a reference: a fallback only.** The encounter definitions
+//! (TOML DSL, `is_boss` entities and their ids) are the source of truth for
+//! which NPCs are bosses and what a fight is called. This table is kept so
+//! that something still works if the definitions fail to load, and it is not
+//! maintained: it misses ids (each Dread Master has its own id in the Dread
+//! Council). New code reads the definitions; existing callers move to them
+//! over time. Not `#[deprecated]` so the build stays warning-free.
 
 use hashbrown::HashMap;
 use std::sync::LazyLock;
@@ -13,10 +21,7 @@ use super::world_bosses::WORLD_BOSS_DATA;
 
 /// Lazy-initialized lookup table combining all boss data
 static BOSS_LOOKUP: LazyLock<HashMap<i64, BossInfo>> = LazyLock::new(|| {
-    let total = RAID_BOSS_DATA.len()
-        + LAIR_BOSS_DATA.len()
-        + FLASHPOINT_BOSS_DATA.len()
-        + WORLD_BOSS_DATA.len();
+    let total = RAID_BOSS_DATA.len() + LAIR_BOSS_DATA.len() + FLASHPOINT_BOSS_DATA.len() + WORLD_BOSS_DATA.len();
     let mut map = HashMap::with_capacity(total);
     for (id, info) in RAID_BOSS_DATA.iter() {
         map.insert(*id, info.clone());
@@ -147,6 +152,16 @@ impl Difficulty {
         }
     }
 
+    /// Percentile table path on Parsely for a boss slug: `{slug}/{mode}/{size}`
+    pub fn parsely_rating_path(&self, slug: &str) -> String {
+        let mode = match self.config_key() {
+            "story" => "sm",
+            "veteran" => "hm",
+            _ => "mm",
+        };
+        format!("{slug}/{mode}/{}", self.group_size())
+    }
+
     /// Config key for TOML serialization (e.g., "veteran", "master", "story")
     pub fn config_key(&self) -> &'static str {
         match self {
@@ -167,12 +182,11 @@ impl Difficulty {
         let key_lower = key.to_ascii_lowercase();
 
         // Try compound key first (e.g., "veteran_16", "story_8")
-        if let Some((tier, size_str)) = key_lower.rsplit_once('_') {
-            if let Ok(size) = size_str.parse::<u8>() {
-                if size == 4 || size == 8 || size == 16 {
-                    return self.config_key() == tier && self.group_size() == size;
-                }
-            }
+        if let Some((tier, size_str)) = key_lower.rsplit_once('_')
+            && let Ok(size) = size_str.parse::<u8>()
+            && (size == 4 || size == 8 || size == 16)
+        {
+            return self.config_key() == tier && self.group_size() == size;
         }
 
         // Fall back to tier-only match (e.g., "veteran" matches both 8 and 16)
@@ -191,7 +205,8 @@ pub struct BossInfo {
     pub is_kill_target: bool,
 }
 
-/// Lookup boss info by entity ID
+/// Lookup boss info by entity ID. Fallback only, see the module docs:
+/// use the encounter definitions first.
 pub fn lookup_boss(entity_id: i64) -> Option<&'static BossInfo> {
     BOSS_LOOKUP.get(&entity_id)
 }
@@ -199,6 +214,7 @@ pub fn lookup_boss(entity_id: i64) -> Option<&'static BossInfo> {
 /// Check if an entity ID is a known boss.
 ///
 /// Returns true if the entity is in the dynamic registry OR the hardcoded data.
+/// Fallback only, see the module docs: check the definition's `is_boss` entities first.
 pub fn is_boss(entity_id: i64) -> bool {
     // Check dynamic registry (from loaded definitions)
     if super::boss_registry::is_registered_boss(entity_id) == Some(true) {

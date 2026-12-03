@@ -25,18 +25,22 @@ use tracing_subscriber::{
 /// # Fallback
 /// If log directory creation fails, returns `None` and falls back to stdout-only logging.
 pub fn init() -> Option<tracing_appender::non_blocking::WorkerGuard> {
-    let debug_logging = std::env::var("DEBUG_LOGGING").is_ok();
+    let debug_logging = cfg!(debug_assertions) && std::env::var("DEBUG_LOGGING").as_deref() == Ok("1");
 
-      // Get Privacy Edition config directory.
-    let log_dir = baras_core::paths::app_config_dir();
+    // Get config directory: ~/.config/baras on Linux, %APPDATA%/baras on Windows
+    let log_dir = match baras_core::paths::config_dir() {
+        Some(dir) => dir,
+        None => {
+            // Fallback: stdout-only logging
+            init_stdout_only(debug_logging);
+            return None;
+        }
+    };
 
     // Create log directory if needed
     if let Err(e) = std::fs::create_dir_all(&log_dir) {
         // Can't use tracing yet since subscriber not initialized
-        eprintln!(
-            "Failed to create log directory {:?}: {}, using stdout only",
-            log_dir, e
-        );
+        eprintln!("Failed to create log directory {:?}: {}, using stdout only", log_dir, e);
         init_stdout_only(debug_logging);
         return None;
     }
@@ -114,10 +118,7 @@ fn init_stdout_only(debug_logging: bool) {
 
     let filter = EnvFilter::new(filter_directive);
 
-    tracing_subscriber::registry()
-        .with(stdout_layer)
-        .with(filter)
-        .init();
+    tracing_subscriber::registry().with(stdout_layer).with(filter).init();
 
     tracing::info!(debug_logging, "BARAS logging initialized (stdout only)");
 }

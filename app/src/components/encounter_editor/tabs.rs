@@ -1,19 +1,19 @@
 //! Tab navigation for boss editing
 //!
-//! Each boss expands to show tabs: [Timers] [Phases] [Counters] [Challenges] [Entities]
+//! Each boss expands to show tabs: [Timers] [Phases] [Counters] [Challenges] [Entities] [Maps] [Notes]
 //! All encounter data comes from BossWithPath - no additional loading needed.
 
 use crate::components::editor_drawer::{EmptyDrawer, use_drawer_guard};
 use dioxus::prelude::*;
 
 use crate::types::{
-    BossTimerDefinition, BossWithPath, ChallengeDefinition, CounterDefinition, EntityDefinition,
-    PhaseDefinition,
+    BossTimerDefinition, BossWithPath, ChallengeDefinition, CounterDefinition, EntityDefinition, PhaseDefinition,
 };
 
 use super::challenges::ChallengesTab;
 use super::counters::CountersTab;
 use super::entities::EntitiesTab;
+use super::maps::MapsTab;
 use super::notes::NotesTab;
 use super::phases::PhasesTab;
 use super::timers::TimersTab;
@@ -26,6 +26,7 @@ pub enum BossTab {
     Counters,
     Challenges,
     Entities,
+    Maps,
     Notes,
 }
 
@@ -37,6 +38,7 @@ impl BossTab {
             Self::Counters => "Counters",
             Self::Challenges => "Challenges",
             Self::Entities => "Entities",
+            Self::Maps => "Maps",
             Self::Notes => "Notes",
         }
     }
@@ -48,6 +50,7 @@ impl BossTab {
             Self::Counters => "fa-solid fa-hashtag",
             Self::Challenges => "fa-solid fa-trophy",
             Self::Entities => "fa-solid fa-users",
+            Self::Maps => "fa-solid fa-map",
             Self::Notes => "fa-solid fa-note-sticky",
         }
     }
@@ -59,6 +62,7 @@ impl BossTab {
             Self::Counters,
             Self::Challenges,
             Self::Entities,
+            Self::Maps,
             Self::Notes,
         ]
     }
@@ -76,6 +80,7 @@ impl BossTab {
             "Counters" => Self::Counters,
             "Challenges" => Self::Challenges,
             "Entities" => Self::Entities,
+            "Maps" => Self::Maps,
             "Notes" => Self::Notes,
             _ => Self::Timers, // Default
         }
@@ -104,9 +109,40 @@ impl EncounterData {
         }
     }
 
-    /// Get timer IDs for dropdowns
-    pub fn timer_ids(&self) -> Vec<String> {
-        self.timers.iter().map(|t| t.id.clone()).collect()
+    /// (id, "Name · id") per timer, for dropdowns: names read better but can collide
+    pub fn timer_options(&self) -> Vec<(String, String)> {
+        self.timers
+            .iter()
+            .map(|t| (t.id.clone(), id_label(&t.name, &t.id)))
+            .collect()
+    }
+
+    pub fn phase_options(&self) -> Vec<(String, String)> {
+        self.phases
+            .iter()
+            .map(|p| (p.id.clone(), id_label(&p.name, &p.id)))
+            .collect()
+    }
+
+    pub fn counter_options(&self) -> Vec<(String, String)> {
+        self.counters
+            .iter()
+            .map(|c| (c.id.clone(), id_label(&c.name, &c.id)))
+            .collect()
+    }
+
+    pub fn timer_label(&self, id: &str) -> String {
+        self.timers
+            .iter()
+            .find(|t| t.id == id)
+            .map_or_else(|| id.to_string(), |t| id_label(&t.name, id))
+    }
+
+    pub fn counter_label(&self, id: &str) -> String {
+        self.counters
+            .iter()
+            .find(|c| c.id == id)
+            .map_or_else(|| id.to_string(), |c| id_label(&c.name, id))
     }
 
     /// Get timer IDs for condition dropdowns (excludes instant alerts which have no duration)
@@ -116,11 +152,6 @@ impl EncounterData {
             .filter(|t| !t.is_alert)
             .map(|t| t.id.clone())
             .collect()
-    }
-
-    /// Get phase IDs for dropdowns
-    pub fn phase_ids(&self) -> Vec<String> {
-        self.phases.iter().map(|p| p.id.clone()).collect()
     }
 
     /// Get counter IDs for dropdowns
@@ -135,6 +166,15 @@ impl EncounterData {
             .filter(|e| e.is_boss)
             .map(|e| e.name.clone())
             .collect()
+    }
+}
+
+/// "Name · id", or the id alone when there is no separate name
+fn id_label(name: &str, id: &str) -> String {
+    if name.is_empty() || name == id {
+        id.to_string()
+    } else {
+        format!("{name} · {id}")
     }
 }
 
@@ -186,16 +226,20 @@ pub fn BossTabs(
     let entity_count = boss_with_path.boss.entities.len();
 
     // The active list's open item, if it still exists on this boss (the
-    // open ids are shared across bosses); Notes has no drawer
+    // open ids are shared across bosses); Maps and Notes have no list
     let boss = &boss_with_path.boss;
     let empty_hint = match active_tab_enum() {
         BossTab::Timers if !open(expanded_timer, boss.timers.iter().map(|t| &t.id)) => Some("Select a timer to edit"),
         BossTab::Phases if !open(expanded_phase, boss.phases.iter().map(|p| &p.id)) => Some("Select a phase to edit"),
-        BossTab::Counters if !open(expanded_counter, boss.counters.iter().map(|c| &c.id)) => Some("Select a counter to edit"),
+        BossTab::Counters if !open(expanded_counter, boss.counters.iter().map(|c| &c.id)) => {
+            Some("Select a counter to edit")
+        }
         BossTab::Challenges if !open(expanded_challenge, boss.challenges.iter().map(|c| &c.id)) => {
             Some("Select a challenge to edit")
         }
-        BossTab::Entities if !open(expanded_entity, boss.entities.iter().map(|e| &e.name)) => Some("Select an entity to edit"),
+        BossTab::Entities if !open(expanded_entity, boss.entities.iter().map(|e| &e.name)) => {
+            Some("Select an entity to edit")
+        }
         _ => None,
     };
 
@@ -213,6 +257,7 @@ pub fn BossTabs(
                             BossTab::Counters => Some(counter_count),
                             BossTab::Challenges => Some(challenge_count),
                             BossTab::Entities => Some(entity_count),
+                            BossTab::Maps => Some(boss_with_path.boss.maps.len()),
                             BossTab::Notes => None,
                         };
 
@@ -237,7 +282,7 @@ pub fn BossTabs(
                 EmptyDrawer { hint }
             }
             // Tab content
-            div { class: "p-sm",
+            div { class: "boss-tab-body",
                 match active_tab_enum() {
                     BossTab::Timers => rsx! {
                         TimersTab {
@@ -304,6 +349,17 @@ pub fn BossTabs(
                             on_change: move |updated_entities: Vec<EntityDefinition>| {
                                 let mut bwp = boss_with_path.clone();
                                 bwp.boss.entities = updated_entities;
+                                on_boss_change.call(bwp);
+                            },
+                            on_status: on_status,
+                        }
+                    },
+                    BossTab::Maps => rsx! {
+                        MapsTab {
+                            boss_with_path: boss_with_path.clone(),
+                            on_change: move |updated_maps: Vec<baras_types::MapDefinition>| {
+                                let mut bwp = boss_with_path.clone();
+                                bwp.boss.maps = updated_maps;
                                 on_boss_change.call(bwp);
                             },
                             on_status: on_status,

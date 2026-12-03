@@ -24,36 +24,44 @@ pub fn css_var(name: &str) -> String {
         .unwrap_or_default()
 }
 
-/// `css_var`, or `fallback` when the property is unset (the `--lt-*` text
-/// colors exist only in the light theme; dark keeps the original hue).
-pub fn css_var_or(name: &str, fallback: &str) -> String {
-    let v = css_var(name);
-    if v.is_empty() { fallback.to_string() } else { v }
+/// Root font size in px (16 unless desktop text scaling or a user stylesheet
+/// changes it), for px sizes set from Rust that should grow with the text
+pub fn rem_px() -> f64 {
+    web_sys::window()
+        .and_then(|w| {
+            let root = w.document()?.document_element()?;
+            w.get_computed_style(&root).ok().flatten()
+        })
+        .and_then(|style| style.get_property_value("font-size").ok())
+        .and_then(|v| v.trim().trim_end_matches("px").parse().ok())
+        .unwrap_or(16.0)
 }
 
-/// Switch the app's color theme by toggling `data-theme` on the root element.
-/// App-wide light theme flag, provided as context so ECharts views (which
-/// resolve CSS vars when they build options) can redraw on toggle
-#[derive(Clone, Copy)]
-pub struct LightTheme(pub dioxus::prelude::Signal<bool>);
+/// Copy text through the browser clipboard API.
+pub fn copy_to_clipboard(text: &str) {
+    let _ = write_clipboard(text);
+}
 
-pub fn apply_theme(light: bool) {
-    if let Some(root) = web_sys::window()
-        .and_then(|w| w.document())
-        .and_then(|d| d.document_element())
-    {
-        let _ = if light {
-            root.set_attribute("data-theme", "light")
-        } else {
-            root.remove_attribute("data-theme")
-        };
+/// Copy and report whether the OS clipboard accepted the write.
+pub async fn copy_to_clipboard_checked(text: &str) -> bool {
+    match write_clipboard(text) {
+        Some(promise) => wasm_bindgen_futures::JsFuture::from(promise).await.is_ok(),
+        None => false,
     }
+}
+
+fn write_clipboard(text: &str) -> Option<js_sys::Promise> {
+    let clipboard = web_sys::window()?.navigator().clipboard();
+    if clipboard.is_undefined() || clipboard.is_null() {
+        return None;
+    }
+    Some(clipboard.write_text(text))
 }
 
 /// Parse a hex color string (e.g., "#ff0000") to RGBA bytes
 pub fn parse_hex_color(hex: &str) -> Option<Color> {
     let hex = hex.trim_start_matches('#');
-    if hex.len() != 6 {
+    if hex.len() != 6 || !hex.is_ascii() {
         return None;
     }
     let r = u8::from_str_radix(&hex[0..2], 16).ok()?;

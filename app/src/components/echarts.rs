@@ -9,6 +9,14 @@ use wasm_bindgen::prelude::*;
 
 use crate::utils::js_set;
 
+/// ECharts 5.6.0, shipped with the app and loaded by a blocking `<script>` that
+/// dx writes into the page head, so `echarts` exists before the app starts and
+/// charts work offline.
+const _: Asset = asset!(
+    "/assets/echarts.min.js",
+    AssetOptions::js().with_static_head(true).with_minify(false)
+);
+
 #[wasm_bindgen]
 extern "C" {
     // `catch`: when the CDN script failed to load, `echarts` is undefined and
@@ -84,7 +92,10 @@ pub fn get_chart(element_id: &str) -> Option<JsValue> {
 
 /// `target[name]` when it is a function
 fn method(target: &JsValue, name: &str) -> Option<js_sys::Function> {
-    js_sys::Reflect::get(target, &JsValue::from_str(name)).ok()?.dyn_into().ok()
+    js_sys::Reflect::get(target, &JsValue::from_str(name))
+        .ok()?
+        .dyn_into()
+        .ok()
 }
 
 fn call0(target: &JsValue, name: &str) {
@@ -115,6 +126,14 @@ fn with_tooltip_delay(option: &JsValue) {
 pub const TOOLTIP_ROWS_JS: &str = "var tipHead = function (t) { return '<div style=\"opacity:.7;margin-bottom:2px;text-align:left\">' + t + '</div>'; };\
      var tipRow = function (label, value, style) { return '<div style=\"display:flex;gap:16px;' + (style || '') + '\"><span style=\"flex:1;text-align:left\">' + label + '</span><b style=\"text-align:right\">' + value + '</b></div>'; };";
 
+/// Minimal HTML escape for names placed in tooltip markup
+pub fn escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
 pub fn set_chart_option(chart: &JsValue, option: &JsValue) {
     with_tooltip_delay(option);
     if let Some(func) = method(chart, "setOption") {
@@ -124,7 +143,9 @@ pub fn set_chart_option(chart: &JsValue, option: &JsValue) {
 
 /// JSON → plain JS objects (not Maps), ready for `setOption`.
 pub fn json_to_js(option: &serde_json::Value) -> Option<JsValue> {
-    option.serialize(&serde_wasm_bindgen::Serializer::json_compatible()).ok()
+    option
+        .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
+        .ok()
 }
 
 /// Put a JS function at `path` (e.g. a label formatter), which JSON cannot
@@ -132,7 +153,9 @@ pub fn json_to_js(option: &serde_json::Value) -> Option<JsValue> {
 pub fn set_js_fn(obj: &JsValue, path: &[&str], args: &str, body: &str) {
     let mut cur = obj.clone();
     for key in &path[..path.len() - 1] {
-        let next = js_sys::Reflect::get(&cur, &JsValue::from_str(key)).ok().filter(|v| v.is_object());
+        let next = js_sys::Reflect::get(&cur, &JsValue::from_str(key))
+            .ok()
+            .filter(|v| v.is_object());
         cur = match next {
             Some(v) => v,
             None => {
@@ -175,9 +198,11 @@ pub async fn next_animation_frame() {
 }
 
 /// Click anywhere in the plot area (not just on a drawn item) → `handler`
-/// gets the first non-null data item of the x-axis column under the cursor,
-/// i.e. what an axis-trigger tooltip shows there. Needs a category x-axis
-/// with series data aligned to it. Replaces the chart's previous handler.
+/// gets the data item in the x-axis column under the cursor whose value is
+/// nearest the cursor's height (several series can share a column). Series
+/// marked `silent` (decoration such as an average line) are skipped. Needs a
+/// category x-axis with series data aligned to it. Replaces the chart's
+/// previous handler.
 pub fn on_column_click(chart: &JsValue, handler: &Closure<dyn FnMut(JsValue)>) {
     const INSTALL: &str = "var zr = chart.getZr();\
         if (chart.__columnClick) zr.off('click', chart.__columnClick);\
@@ -185,11 +210,16 @@ pub fn on_column_click(chart: &JsValue, handler: &Closure<dyn FnMut(JsValue)>) {
           var pt = [e.offsetX, e.offsetY];\
           if (!chart.containPixel('grid', pt)) return;\
           var i = Math.round(chart.convertFromPixel({ xAxisIndex: 0 }, e.offsetX));\
-          var series = chart.getOption().series || [];\
+          var y = chart.convertFromPixel({ yAxisIndex: 0 }, e.offsetY);\
+          var series = chart.getOption().series || [], best = null, gap = Infinity;\
           for (var k = 0; k < series.length; k++) {\
+            if (series[k].silent) continue;\
             var d = (series[k].data || [])[i];\
-            if (d !== null && d !== undefined) { cb(d); return; }\
+            if (d === null || d === undefined) continue;\
+            var v = typeof d === 'object' ? d.value : d, g = Math.abs(v - y);\
+            if (best === null || g < gap) { best = d; gap = g; }\
           }\
+          if (best !== null) cb(best);\
         };\
         zr.on('click', chart.__columnClick);";
     let install = js_sys::Function::new_with_args("chart, cb", INSTALL);
@@ -256,7 +286,11 @@ pub fn apply_brush_config(obj: &js_sys::Object) {
     // Style for the brush selection rectangle
     let brush_style = js_sys::Object::new();
     js_set(&brush_style, "color", &JsValue::from_str("rgba(100, 200, 255, 0.15)"));
-    js_set(&brush_style, "borderColor", &JsValue::from_str("rgba(100, 200, 255, 0.6)"));
+    js_set(
+        &brush_style,
+        "borderColor",
+        &JsValue::from_str("rgba(100, 200, 255, 0.6)"),
+    );
     js_set(&brush_style, "borderWidth", &JsValue::from_f64(1.0));
     js_set(&brush, "brushStyle", &brush_style);
 

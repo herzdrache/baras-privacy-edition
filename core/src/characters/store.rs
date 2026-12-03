@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use baras_types::characters::{
-    CHARACTER_NOTE_MAX, CREW_SKILLS, CharacterRecord, DEFAULT_RESET_HOUR_UTC, MAX_CLASSES, MAX_CREW_SKILLS,
-    ManualLock, character_key,
+    CHARACTER_NOTE_MAX, CREW_SKILLS, CharacterRecord, DEFAULT_RESET_HOUR_UTC, MAX_CLASSES, MAX_CREW_SKILLS, ManualLock,
+    character_key,
 };
 
 use crate::game_data::Class;
@@ -46,7 +46,8 @@ impl Default for CharacterStore {
 
 /// `~/.config/baras/characters.json`
 pub fn store_path() -> PathBuf {
-    crate::paths::app_config_dir()
+    crate::paths::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
         .join("characters.json")
 }
 
@@ -66,13 +67,8 @@ impl CharacterStore {
     /// Atomic write (tmp + rename)
     pub fn save(&mut self) -> std::io::Result<()> {
         self.version = CHARACTERS_VERSION;
-        let path = store_path();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?)?;
-        std::fs::rename(&tmp, &path)
+        let bytes = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
+        crate::atomic_write::write_atomic(&store_path(), &bytes)
     }
 
     /// Normalize and store a record; `previous_key` is the entry it replaces
@@ -96,7 +92,9 @@ impl CharacterStore {
         let key = character_key(&record.name, &record.server);
         if let Some(prev) = previous_key.filter(|p| *p != key) {
             // Carry manual locks across a rename unless the edit set its own
-            if let Some(old) = self.characters.remove(prev) && record.manual_locks.is_empty() {
+            if let Some(old) = self.characters.remove(prev)
+                && record.manual_locks.is_empty()
+            {
                 record.manual_locks = old.manual_locks;
             }
         }
@@ -123,15 +121,23 @@ impl CharacterStore {
     pub fn add_manual_lock(&mut self, key: &str, lock: ManualLock) {
         let record = self.characters.entry(key.to_string()).or_insert_with(|| {
             let (name, server) = key.rsplit_once('@').unwrap_or((key, ""));
-            CharacterRecord { name: name.to_string(), server: server.to_string(), ..Default::default() }
+            CharacterRecord {
+                name: name.to_string(),
+                server: server.to_string(),
+                ..Default::default()
+            }
         });
-        record.manual_locks.retain(|l| !(l.operation == lock.operation && l.tier == lock.tier));
+        record
+            .manual_locks
+            .retain(|l| !(l.operation == lock.operation && l.tier == lock.tier));
         record.manual_locks.push(lock);
     }
 
     pub fn clear_manual_lock(&mut self, key: &str, operation: &str, tier: &str) {
         if let Some(record) = self.characters.get_mut(key) {
-            record.manual_locks.retain(|l| !(l.operation == operation && l.tier == tier));
+            record
+                .manual_locks
+                .retain(|l| !(l.operation == operation && l.tier == tier));
         }
     }
 }

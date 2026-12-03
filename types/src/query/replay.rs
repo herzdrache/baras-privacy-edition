@@ -1,0 +1,183 @@
+//! Replay tab: per-entity movement tracks plus cast and effect spans for one
+//! encounter. Times are combat seconds.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ReplayData {
+    pub duration_secs: f32,
+    pub entities: Vec<ReplayEntity>,
+    /// Every ability use, timed or instant, in time order
+    #[serde(default)]
+    pub activations: Vec<ReplayActivation>,
+    pub casts: Vec<ReplayCast>,
+    pub effects: Vec<ReplayEffect>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReplayEntityKind {
+    Player,
+    Companion,
+    Npc,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReplayEntity {
+    /// Log instance id: unique per NPC instance, so same-named adds stay apart
+    pub id: i64,
+    pub name: String,
+    pub kind: ReplayEntityKind,
+    pub class_id: i64,
+    pub is_boss: bool,
+    /// Metres from the centre to the edge the game measures range to; 0 for players
+    #[serde(default)]
+    pub radius: f32,
+    pub discipline_id: Option<i64>,
+    pub class_icon: Option<String>,
+    pub role_icon: Option<String>,
+    /// Side of a PvP match, relative to the local player; None in PvE or when not yet known
+    #[serde(default)]
+    pub faction: Option<crate::PvpFaction>,
+    pub track: ReplayTrack,
+    /// Target changes in time order; None = target cleared
+    pub targets: Vec<(f32, Option<i64>)>,
+    /// Intervals spent dead
+    pub dead: Vec<(f32, f32)>,
+    /// Damage dealt per whole second of combat (players only)
+    pub damage: Vec<u32>,
+    /// Effective healing done per whole second of combat (players only)
+    pub healing: Vec<u32>,
+    /// Damage and effective healing received per whole second of combat (players only)
+    #[serde(default)]
+    pub damage_taken: Vec<u32>,
+    #[serde(default)]
+    pub healing_taken: Vec<u32>,
+}
+
+/// Position, facing and health samples as parallel arrays, in time order
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ReplayTrack {
+    pub t: Vec<f32>,
+    pub x: Vec<f32>,
+    pub y: Vec<f32>,
+    pub z: Vec<f32>,
+    pub facing: Vec<f32>,
+    pub hp: Vec<i32>,
+    pub max_hp: Vec<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReplayCast {
+    pub entity_id: i64,
+    pub ability_id: i64,
+    pub name: String,
+    pub start: f32,
+    /// When the cast actually stopped, per the log
+    pub end: f32,
+    /// When it would finish at its base cast or channel time
+    pub nominal_end: f32,
+    pub is_channel: bool,
+    pub interrupted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReplayEffect {
+    pub target_id: i64,
+    pub source_id: i64,
+    pub effect_id: i64,
+    /// Ability the effect comes from, for its icon
+    pub ability_id: i64,
+    pub name: String,
+    pub start: f32,
+    pub end: f32,
+    pub is_debuff: bool,
+    /// Stack count changes inside the window (time, stacks); empty when it never stacked
+    #[serde(default)]
+    pub stacks: Vec<(f32, u8)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReplayActivation {
+    pub entity_id: i64,
+    pub ability_id: i64,
+    pub name: String,
+    pub t: f32,
+}
+
+/// The maps of one fight and whether their images are on this machine
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReplayMaps {
+    pub maps: Vec<crate::MapDefinition>,
+    pub status: ReplayMapStatus,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReplayMapStatus {
+    /// Not answered yet
+    #[default]
+    Loading,
+    Ready,
+    /// Images have to be downloaded and the user has not agreed to that yet
+    NeedsConsent,
+    /// The download failed
+    Unavailable,
+}
+
+/// One page a boss's replay draws on, and whether its image is on this machine
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MapPage {
+    pub map: crate::MapDefinition,
+    pub on_disk: bool,
+}
+
+/// The pages of a boss's replay: its own entries, else every page of its area
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BossMapPages {
+    pub pages: Vec<MapPage>,
+    /// From the map repository's index, not the boss definition
+    pub from_area: bool,
+    /// The repository's index is on disk, so the area's pages are known
+    pub has_index: bool,
+}
+
+/// Encounter timers and alerts of one fight, replayed from its log lines
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ReplayTimers {
+    pub timers: Vec<ReplayTimer>,
+    pub alerts: Vec<ReplayAlert>,
+}
+
+/// One run of a timer, from its start (or restart) until it left the list
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReplayTimer {
+    pub name: String,
+    pub start: f32,
+    /// When the countdown reaches zero
+    pub end: f32,
+    /// When it left the list: before `end` if canceled or restarted, after it
+    /// while it was held as ready
+    pub stop: f32,
+    pub ended: ReplayTimerEnd,
+    /// Shown only once this little is left; 0 = always
+    pub show_at_secs: f32,
+    pub color: [u8; 4],
+    pub icon_ability_id: Option<u64>,
+}
+
+/// Why a timer left the list
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ReplayTimerEnd {
+    /// Ran out, or was cleared after being held as ready
+    #[default]
+    Expired,
+    Canceled,
+    /// Started again while still running: the next run takes its place
+    Restarted,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReplayAlert {
+    pub t: f32,
+    pub text: String,
+    pub color: Option<[u8; 4]>,
+}

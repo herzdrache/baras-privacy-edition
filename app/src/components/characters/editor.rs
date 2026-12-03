@@ -4,8 +4,7 @@
 use dioxus::prelude::*;
 
 use baras_types::characters::{
-    CHARACTER_NOTE_MAX, CLASSES, CREW_SKILLS, CharacterRecord, CharacterRow, Faction, Lockout, ManualLock,
-    OperationRef,
+    CHARACTER_NOTE_MAX, CLASSES, CREW_SKILLS, CharacterRecord, CharacterRow, Faction, Lockout, ManualLock, OperationRef,
 };
 
 use crate::api;
@@ -15,7 +14,11 @@ use super::lockouts::{tier_short, until};
 
 const SERVER_OPTIONS: &str = "character-server-options";
 const OPERATION_OPTIONS: &str = "character-operation-options";
-const TIERS: &[(&str, &str)] = &[("Story", "Story mode"), ("Veteran", "Veteran mode"), ("Master", "Master mode")];
+const TIERS: &[(&str, &str)] = &[
+    ("Story", "Story mode"),
+    ("Veteran", "Veteran mode"),
+    ("Master", "Master mode"),
+];
 
 /// What the editor opens on: a saved or discovered row, or nothing (new)
 #[derive(Clone, PartialEq)]
@@ -32,7 +35,11 @@ impl From<&CharacterRow> for EditTarget {
                 name: row.name.clone(),
                 server: row.server.clone(),
                 // Auto-derived classes stay auto until the user picks
-                classes: if row.classes_auto { Vec::new() } else { row.classes.iter().map(|c| c.name.clone()).collect() },
+                classes: if row.classes_auto {
+                    Vec::new()
+                } else {
+                    row.classes.iter().map(|c| c.name.clone()).collect()
+                },
                 crew_skills: row.crew_skills.clone(),
                 guild: row.guild.clone(),
                 faction: Some(row.faction).filter(|f| *f != Faction::Unknown),
@@ -45,8 +52,10 @@ impl From<&CharacterRow> for EditTarget {
     }
 }
 
-fn slot(v: &[String], i: usize) -> String {
-    v.get(i).cloned().unwrap_or_default()
+/// `i`-th filled slot, "" when empty. Selects mark their option `selected`
+/// rather than setting `value`: a value set before the options mount is dropped.
+fn slot(v: &[String], i: usize) -> &str {
+    v.get(i).map_or("", String::as_str)
 }
 
 fn set_slot(v: &mut Vec<String>, i: usize, value: String) {
@@ -101,7 +110,12 @@ pub fn CharacterEditor(
                 return;
             }
             let area_id = operations.iter().find(|o| o.name == operation).map_or(0, |o| o.area_id);
-            let lock = ManualLock { operation, area_id, tier: lock_tier.read().clone(), marked_ms: js_sys::Date::now() as i64 };
+            let lock = ManualLock {
+                operation,
+                area_id,
+                tier: lock_tier.read().clone(),
+                marked_ms: js_sys::Date::now() as i64,
+            };
             spawn(async move {
                 match api::add_manual_lock(&key, &lock).await {
                     Ok(true) => {
@@ -120,7 +134,7 @@ pub fn CharacterEditor(
             div { class: "modal-content character-editor", onclick: move |e| e.stop_propagation(),
                 div { class: "modal-header",
                     h3 { if is_new { "Add character" } else { "Edit character" } }
-                    button { class: "btn btn-xs btn-ghost", onclick: move |_| on_close.call(()), i { class: "fa-solid fa-xmark" } }
+                    button { title: "Close", class: "btn btn-xs btn-ghost", onclick: move |_| on_close.call(()), i { class: "fa-solid fa-xmark" } }
                 }
                 div { class: "character-form",
                     div { class: "form-row",
@@ -135,11 +149,10 @@ pub fn CharacterEditor(
                     div { class: "form-row",
                         label { "Faction" }
                         select {
-                            value: match *faction.read() { None => "", Some(Faction::Republic) => "republic", Some(Faction::Empire) => "empire", Some(Faction::Unknown) => "" },
                             onchange: move |e| faction.set(match e.value().as_str() { "republic" => Some(Faction::Republic), "empire" => Some(Faction::Empire), _ => None }),
-                            option { value: "", "Not set" }
-                            option { value: "republic", "Republic" }
-                            option { value: "empire", "Empire" }
+                            option { value: "", selected: matches!(*faction.read(), None | Some(Faction::Unknown)), "Not set" }
+                            option { value: "republic", selected: *faction.read() == Some(Faction::Republic), "Republic" }
+                            option { value: "empire", selected: *faction.read() == Some(Faction::Empire), "Empire" }
                         }
                     }
                     div { class: "form-row",
@@ -150,9 +163,9 @@ pub fn CharacterEditor(
                         label { "Combat styles" span { class: "hint", " · leave empty to follow your logs" } }
                         div { class: "character-slots",
                             for i in 0..2usize {
-                                select { value: "{slot(&rec.read().classes, i)}", onchange: move |e| set_slot(&mut rec.write().classes, i, e.value()),
+                                select { onchange: move |e| set_slot(&mut rec.write().classes, i, e.value()),
                                     option { value: "", "—" }
-                                    for c in CLASSES.iter() { option { value: "{c}", "{c}" } }
+                                    for c in CLASSES.iter() { option { value: "{c}", selected: slot(&rec.read().classes, i) == *c, "{c}" } }
                                 }
                             }
                         }
@@ -161,9 +174,9 @@ pub fn CharacterEditor(
                         label { "Crew skills" }
                         div { class: "character-slots",
                             for i in 0..3usize {
-                                select { value: "{slot(&rec.read().crew_skills, i)}", onchange: move |e| set_slot(&mut rec.write().crew_skills, i, e.value()),
+                                select { onchange: move |e| set_slot(&mut rec.write().crew_skills, i, e.value()),
                                     option { value: "", "—" }
-                                    for s in CREW_SKILLS.iter() { option { value: "{s}", "{s}" } }
+                                    for s in CREW_SKILLS.iter() { option { value: "{s}", selected: slot(&rec.read().crew_skills, i) == *s, "{s}" } }
                                 }
                             }
                         }
@@ -201,8 +214,8 @@ pub fn CharacterEditor(
                             div { class: "character-lock-add",
                                 input { r#type: "text", list: OPERATION_OPTIONS, placeholder: "Operation", value: "{lock_op}", oninput: move |e| lock_op.set(e.value()) }
                                 datalist { id: OPERATION_OPTIONS, for o in operations.iter() { option { value: "{o.name}" } } }
-                                select { value: "{lock_tier}", onchange: move |e| lock_tier.set(e.value()),
-                                    for (t, label) in TIERS.iter() { option { value: "{t}", "{label}" } }
+                                select { onchange: move |e| lock_tier.set(e.value()),
+                                    for (t, label) in TIERS.iter() { option { value: "{t}", selected: *lock_tier.read() == *t, "{label}" } }
                                 }
                                 button { class: "btn btn-xs", onclick: add_lock, i { class: "fa-solid fa-lock" } " Mark locked" }
                             }

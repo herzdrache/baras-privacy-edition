@@ -22,20 +22,17 @@ fn lock_at<'a>(row: &'a CharacterRow, op_key: &str, tier: &str) -> Option<&'a Lo
 
 /// One mode's bar: a segment per boss, filled while locked
 #[component]
-fn LockBar(operation: String, tier: &'static str, bosses: usize, lock: Option<Lockout>, label: bool) -> Element {
-    let total = lock.as_ref().filter(|l| l.total > 0).map_or(bosses, |l| l.total as usize);
-    let locked = lock.as_ref().map_or(0, |l| l.locked.len());
-    let title = match &lock {
-        Some(l) => format!(
-            "{operation} · {}{}\n{locked}/{} locked: {}\nResets in {}",
-            tier_short(tier),
-            if l.manual { " (marked by hand)" } else { "" },
-            if total > 0 { total.to_string() } else { "?".into() },
-            l.locked.join(", "),
-            until(l.expires_ms)
-        ),
-        None => format!("{operation} · {} · free", tier_short(tier)),
-    };
+fn LockBar(operation: String, tier: &'static str, bosses: usize, lock: Lockout, label: bool) -> Element {
+    let total = if lock.total > 0 { lock.total as usize } else { bosses };
+    let locked = lock.locked.len();
+    let title = format!(
+        "{operation} · {}{}\n{locked}/{} locked: {}\nResets in {}",
+        tier_short(tier),
+        if lock.manual { " (marked by hand)" } else { "" },
+        if total > 0 { total.to_string() } else { "?".into() },
+        lock.locked.join(", "),
+        until(lock.expires_ms)
+    );
     rsx! {
         div { class: "lock-bar tier-{tier.to_lowercase()}", class: if locked > 0 { "locked" }, title: "{title}",
             if label { span { class: "lock-bar-tier", {tier_short(tier)} } }
@@ -88,6 +85,11 @@ pub fn LockoutMatrix(
     on_edit: EventHandler<CharacterRow>,
 ) -> Element {
     let picked: Vec<&'static str> = TIERS.iter().zip(tiers).filter(|(_, on)| *on).map(|(t, _)| *t).collect();
+    // Only characters locked out of something at a shown mode; columns stay put
+    let rows: Vec<CharacterRow> = rows
+        .into_iter()
+        .filter(|r| r.lockouts.iter().any(|l| picked.contains(&l.tier.as_str())))
+        .collect();
     // Columns: operations with a known boss list first, then the rest
     let mut sorted: Vec<&OperationRef> = operations.iter().collect();
     sorted.sort_by_key(|o| (o.tiers.is_empty(), o.name.clone()));
@@ -99,9 +101,18 @@ pub fn LockoutMatrix(
         .filter_map(|o| {
             let k = operation_key(o.area_id, &o.name);
             let modes: Vec<(&'static str, usize)> = if o.tiers.is_empty() {
-                picked.iter().copied().filter(|t| rows.iter().any(|r| lock_at(r, &k, t).is_some())).map(|t| (t, 0)).collect()
+                picked
+                    .iter()
+                    .copied()
+                    .filter(|t| rows.iter().any(|r| lock_at(r, &k, t).is_some()))
+                    .map(|t| (t, 0))
+                    .collect()
             } else {
-                picked.iter().copied().filter_map(|t| o.tiers.iter().find(|tb| tb.tier == t).map(|tb| (t, tb.bosses.len()))).collect()
+                picked
+                    .iter()
+                    .copied()
+                    .filter_map(|t| o.tiers.iter().find(|tb| tb.tier == t).map(|tb| (t, tb.bosses.len())))
+                    .collect()
             };
             (o.tiers.is_empty() || !modes.is_empty()).then_some((o, (k, modes)))
         })
@@ -110,7 +121,11 @@ pub fn LockoutMatrix(
     let locked_counts: Vec<usize> = keys
         .iter()
         .zip(shown.iter())
-        .map(|(k, modes)| rows.iter().filter(|r| modes.iter().any(|(t, _)| lock_at(r, k, t).is_some())).count())
+        .map(|(k, modes)| {
+            rows.iter()
+                .filter(|r| modes.iter().any(|(t, _)| lock_at(r, k, t).is_some()))
+                .count()
+        })
         .collect();
 
     rsx! {
@@ -134,7 +149,7 @@ pub fn LockoutMatrix(
                 }
                 tbody {
                     if rows.is_empty() {
-                        tr { td { colspan: "{ops.len() + 1}", class: "library-empty", "No characters match." } }
+                        tr { td { colspan: "{ops.len() + 1}", class: "library-empty", "No lockouts right now." } }
                     }
                     for row in rows.iter() {
                         {
@@ -157,17 +172,17 @@ pub fn LockoutMatrix(
                                         }
                                     }
                                     for ((o, key), modes) in ops.iter().zip(keys.iter()).zip(shown.iter()) {
+                                        // Only modes with at least one boss locked; the
+                                        // column stays even when every cell is empty
                                         td { class: "matrix-cell",
-                                            if modes.is_empty() {
-                                                span { class: "matrix-unknown", title: "No lockouts recorded here", "—" }
-                                            } else {
-                                                div { class: "lock-bars",
-                                                    for (t, bosses) in modes.iter() {
+                                            div { class: "lock-bars",
+                                                for (t, bosses) in modes.iter() {
+                                                    if let Some(lock) = lock_at(row, key, t).filter(|l| !l.locked.is_empty()) {
                                                         LockBar {
                                                             operation: o.name.clone(),
                                                             tier: *t,
                                                             bosses: *bosses,
-                                                            lock: lock_at(row, key, t).cloned(),
+                                                            lock: lock.clone(),
                                                             label: true,
                                                         }
                                                     }

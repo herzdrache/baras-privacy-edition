@@ -8,15 +8,15 @@ use std::ffi::c_void;
 
 // objc2 core
 use objc2::rc::Retained;
-use objc2::{DeclaredClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{ClassType, DeclaredClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 
 // objc2-foundation types
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 // objc2-app-kit types
 use objc2_app_kit::{
-    NSBackingStoreType, NSColor, NSEvent, NSGraphicsContext, NSScreen, NSScreenSaverWindowLevel,
-    NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSBackingStoreType, NSColor, NSCursor, NSCursorFrameResizeDirections, NSCursorFrameResizePosition, NSEvent,
+    NSGraphicsContext, NSScreen, NSScreenSaverWindowLevel, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 
 // Keep core-graphics for CGContext operations
@@ -24,7 +24,7 @@ use core_graphics::base::{kCGBitmapByteOrder32Little, kCGImageAlphaPremultiplied
 use core_graphics::color_space::CGColorSpace;
 use core_graphics::context::CGContext;
 
-use super::{MAX_OVERLAY_HEIGHT, MAX_OVERLAY_WIDTH, MIN_OVERLAY_SIZE, RESIZE_CORNER_SIZE};
+use super::{MAX_OVERLAY_HEIGHT, MAX_OVERLAY_WIDTH, MIN_OVERLAY_SIZE, ResizeCursor, ResizeEdges, region_contains};
 use super::{MonitorInfo, OverlayConfig, OverlayPlatform, PlatformError};
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -315,13 +315,17 @@ pub struct MacOSOverlay {
 
     // Interaction state
     click_through: bool,
-    snap_to_grid: bool,
+    snap: super::snap::Snap,
     drag_enabled: bool,
     is_dragging: bool,
     is_resizing: bool,
     in_resize_corner: bool,
+    resize_edges: ResizeEdges,
+    cursor: ResizeCursor,
     position_dirty: bool,
     pending_click: Option<(f32, f32)>,
+    region_press_held: bool,
+    interactive_region: Option<(i32, i32, u32, u32)>,
 
     // Drag tracking
     drag_start_x: f64,
@@ -346,16 +350,33 @@ impl MacOSOverlay {
     }
 
     fn update_view_buffer(&mut self) {
-        self.view.set_pixel_data(
-            self.bgra_buffer.as_mut_ptr() as *mut c_void,
-            self.width,
-            self.height,
-        );
+        self.view
+            .set_pixel_data(self.bgra_buffer.as_mut_ptr() as *mut c_void, self.width, self.height);
     }
 
-    fn is_in_resize_corner(&self, x: f64, y: f64) -> bool {
-        x > (self.width as f64 - RESIZE_CORNER_SIZE as f64)
-            && y > (self.height as f64 - RESIZE_CORNER_SIZE as f64)
+    fn is_in_interactive_region(&self, x: f64, y: f64) -> bool {
+        region_contains(self.interactive_region, x, y)
+    }
+
+    /// `y` from the top, like the other backends; the interactive region wins over the resize bands
+    fn resize_edges_at(&self, x: f64, y: f64) -> ResizeEdges {
+        if self.is_in_interactive_region(x, y) {
+            return ResizeEdges::default();
+        }
+        ResizeEdges::at(x, y, self.width, self.height)
+    }
+
+    /// The pointer is over `edges`: light the grip and match the cursor
+    fn hover(&mut self, edges: ResizeEdges) {
+        // Mid-resize the grabbed edges hold, wherever the pointer is
+        let edges = if self.is_resizing { self.resize_edges } else { edges };
+        self.in_resize_corner = edges.any();
+        let cursor = edges.cursor(self.drag_enabled && !self.click_through);
+        if cursor == self.cursor {
+            return;
+        }
+        self.cursor = cursor;
+        ns_cursor(cursor).set();
     }
 }
 
@@ -371,8 +392,7 @@ impl OverlayPlatform for MacOSOverlay {
             // Dock icon and menu bar.
 
             // Get main screen height for coordinate conversion
-            let main_screen = NSScreen::mainScreen(mtm)
-                .ok_or_else(|| PlatformError::Other("No main screen".into()))?;
+            let main_screen = NSScreen::mainScreen(mtm).ok_or_else(|| PlatformError::Other("No main screen".into()))?;
             let main_frame = main_screen.frame();
             let main_screen_height = main_frame.size.height;
 
@@ -442,13 +462,17 @@ impl OverlayPlatform for MacOSOverlay {
                 pixel_data: vec![0u8; size],
                 bgra_buffer: vec![0u8; size],
                 click_through: config.click_through,
-                snap_to_grid: config.snap_to_grid,
+                snap: super::snap::Snap::new(&config.namespace, config.snap_to_grid),
                 drag_enabled: true,
                 is_dragging: false,
                 is_resizing: false,
                 in_resize_corner: false,
+                resize_edges: ResizeEdges::default(),
+                cursor: ResizeCursor::Default,
                 position_dirty: false,
                 pending_click: None,
+                region_press_held: false,
+                interactive_region: None,
                 drag_start_x: 0.0,
                 drag_start_y: 0.0,
                 drag_start_win_x: config.x,
@@ -519,10 +543,7 @@ impl OverlayPlatform for MacOSOverlay {
         self.window.setFrame_display(rect, false); // false = don't redisplay yet
 
         // Update view frame
-        let view_rect = NSRect::new(
-            NSPoint::new(0.0, 0.0),
-            NSSize::new(width as f64, height as f64),
-        );
+        let view_rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(width as f64, height as f64));
         self.view.setFrame(view_rect);
 
         self.pending_width = width;
@@ -555,14 +576,20 @@ impl OverlayPlatform for MacOSOverlay {
         if enabled {
             self.is_dragging = false;
             self.is_resizing = false;
-            self.in_resize_corner = false;
+            self.hover(ResizeEdges::default());
         }
+    }
+
+    fn set_interactive_region(&mut self, region: Option<(i32, i32, u32, u32)>) {
+        self.interactive_region = region;
     }
 
     fn set_drag_enabled(&mut self, enabled: bool) {
         self.drag_enabled = enabled;
         if !enabled {
             self.is_dragging = false;
+            // Back to the arrow; move mode picks its cursor up on the next move
+            self.hover(ResizeEdges::default());
         }
     }
 
@@ -574,6 +601,10 @@ impl OverlayPlatform for MacOSOverlay {
         self.pending_click.take()
     }
 
+    fn is_region_press_held(&self) -> bool {
+        self.region_press_held
+    }
+
     fn in_resize_corner(&self) -> bool {
         self.in_resize_corner
     }
@@ -583,8 +614,7 @@ impl OverlayPlatform for MacOSOverlay {
     }
 
     fn pending_size(&self) -> Option<(u32, u32)> {
-        self.is_resizing
-            .then_some((self.pending_width, self.pending_height))
+        self.is_resizing.then_some((self.pending_width, self.pending_height))
     }
 
     fn is_interactive(&self) -> bool {
@@ -598,12 +628,14 @@ impl OverlayPlatform for MacOSOverlay {
     fn commit(&mut self) {
         // Convert RGBA to BGRA (tiny-skia already produces premultiplied alpha,
         // so we just need to swap channels - no additional premultiplication!).
-        // chunks_exact + zip lets LLVM elide bounds checks and autovectorize
+        // as_chunks + zip lets LLVM elide bounds checks and autovectorize
         // the swizzle; both buffers are always pixel-aligned and equal length.
         for (src, dst) in self
             .pixel_data
-            .chunks_exact(4)
-            .zip(self.bgra_buffer.chunks_exact_mut(4))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(self.bgra_buffer.as_chunks_mut::<4>().0)
         {
             dst[0] = src[2]; // B
             dst[1] = src[1]; // G
@@ -627,8 +659,13 @@ impl OverlayPlatform for MacOSOverlay {
                 let y = self.height as f64 - loc_y;
 
                 if self.drag_enabled {
-                    if self.is_in_resize_corner(x, y) {
+                    let edges = self.resize_edges_at(x, y);
+                    if self.is_in_interactive_region(x, y) {
+                        self.pending_click = Some((x as f32, y as f32));
+                        self.region_press_held = true;
+                    } else if edges.any() {
                         self.is_resizing = true;
+                        self.resize_edges = edges;
                         self.pending_width = self.width;
                         self.pending_height = self.height;
                         self.resize_start_x = loc_x;
@@ -647,9 +684,14 @@ impl OverlayPlatform for MacOSOverlay {
 
             // Handle mouse up
             if self.view.take_mouse_up() {
+                self.region_press_held = false;
                 self.is_dragging = false;
                 if self.is_resizing {
                     self.is_resizing = false;
+                    // pending_* holds the raw drag size; keep the snapped size the frame shows
+                    let shown = self.view.frame().size;
+                    self.pending_width = shown.width as u32;
+                    self.pending_height = shown.height as u32;
                     // Finalize the resize - update buffers now that resize is complete
                     self.finalize_size();
                 }
@@ -660,20 +702,25 @@ impl OverlayPlatform for MacOSOverlay {
                 let x = loc_x;
                 let y = self.height as f64 - loc_y;
 
-                if !self.is_resizing {
-                    self.in_resize_corner = self.is_in_resize_corner(x, y);
+                if !self.is_resizing && !self.is_dragging {
+                    self.hover(self.resize_edges_at(x, y));
                 }
 
                 if self.is_dragging {
                     let dx = global_x - self.drag_start_x;
                     let dy = self.drag_start_y - global_y; // Flip Y
-                    self.set_position(
-                        super::snap_to_grid(self.drag_start_win_x + dx as i32, self.snap_to_grid),
-                        super::snap_to_grid(self.drag_start_win_y + dy as i32, self.snap_to_grid),
+                    let (x, y) = self.snap.position(
+                        self.drag_start_win_x + dx as i32,
+                        self.drag_start_win_y + dy as i32,
+                        self.width,
+                        self.height,
+                        (0, 0),
                     );
+                    self.set_position(x, y);
                 } else if self.is_resizing {
-                    let dx = loc_x - self.resize_start_x;
-                    let dy = self.resize_start_y - loc_y; // Flip Y
+                    let (dx, dy) = self
+                        .resize_edges
+                        .mask(loc_x - self.resize_start_x, self.resize_start_y - loc_y); // Flip Y
 
                     let raw_w = (self.pending_width as i32 + dx as i32)
                         .clamp(MIN_OVERLAY_SIZE as i32, MAX_OVERLAY_WIDTH as i32)
@@ -681,8 +728,8 @@ impl OverlayPlatform for MacOSOverlay {
                     let raw_h = (self.pending_height as i32 + dy as i32)
                         .clamp(MIN_OVERLAY_SIZE as i32, MAX_OVERLAY_HEIGHT as i32)
                         as u32;
-                    let snapped_w = super::snap_size_to_grid(raw_w, self.snap_to_grid);
-                    let snapped_h = super::snap_size_to_grid(raw_h, self.snap_to_grid);
+                    let (snapped_w, snapped_h) =
+                        self.snap.size(self.x, self.y, raw_w, raw_h, self.resize_edges, (0, 0));
 
                     if snapped_w != self.width || snapped_h != self.height {
                         self.set_size(snapped_w, snapped_h);
@@ -700,9 +747,10 @@ impl OverlayPlatform for MacOSOverlay {
             // window corner, not a sentinel).
             if let Some((mouse_x, mouse_y)) = self.view.mouse_position()
                 && !self.is_resizing
+                && !self.is_dragging
             {
                 let y = self.height as f64 - mouse_y;
-                self.in_resize_corner = self.is_in_resize_corner(mouse_x, y);
+                self.hover(self.resize_edges_at(mouse_x, y));
             }
         }
 
@@ -711,6 +759,30 @@ impl OverlayPlatform for MacOSOverlay {
 
     fn get_monitors(&self) -> Vec<MonitorInfo> {
         get_all_monitors()
+    }
+}
+
+/// AppKit cursor for a resize hover: macOS 15's frame-resize cursors (which
+/// include a diagonal) when present, else the older edge cursors and a crosshair
+#[allow(deprecated)]
+fn ns_cursor(cursor: ResizeCursor) -> Retained<NSCursor> {
+    let position = match cursor {
+        ResizeCursor::Default => return NSCursor::arrowCursor(),
+        ResizeCursor::Horizontal => NSCursorFrameResizePosition::Right,
+        ResizeCursor::Vertical => NSCursorFrameResizePosition::Bottom,
+        ResizeCursor::Diagonal => NSCursorFrameResizePosition::BottomRight,
+    };
+    // A class method, so ask the metaclass
+    let frame_cursors = NSCursor::class()
+        .metaclass()
+        .responds_to(sel!(frameResizeCursorFromPosition:inDirections:));
+    if frame_cursors {
+        return NSCursor::frameResizeCursorFromPosition_inDirections(position, NSCursorFrameResizeDirections::All);
+    }
+    match cursor {
+        ResizeCursor::Horizontal => NSCursor::resizeLeftRightCursor(),
+        ResizeCursor::Vertical => NSCursor::resizeUpDownCursor(),
+        _ => NSCursor::crosshairCursor(),
     }
 }
 

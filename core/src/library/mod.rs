@@ -11,6 +11,7 @@
 //! `compress_log` + `commit` per archive, `delete` for the rest.
 
 mod archive;
+mod relocate;
 
 use std::path::{Path, PathBuf};
 
@@ -18,26 +19,75 @@ use chrono::NaiveDate;
 
 use baras_types::history::{CleanupCandidate, CleanupPlan, ContentTag, DeleteReport, LogCleanup, PullRow};
 
-pub use archive::{ArchivedLog, Compressed, archive_dir, archived_log, archived_logs, commit, compress_log, restore, sweep_partial};
+pub use archive::{
+    ARCHIVE_DIR_ENV, ArchivedLog, Compressed, archive_dir, archive_path, archive_reachable, archived_log,
+    archived_logs, commit, compress_log, default_archive_path, existing_archive_path, restore, set_archive_dir,
+    set_archive_dir_from_env, sweep_partial,
+};
+pub use relocate::{check_archive_folder as checked_archive_path, copy_replace, move_archives, validate_archive_dir};
 
 use crate::context::{DirectoryIndex, FileAreaEntry, FileAreaIndex, LogAreaCache, parse_log_filename};
 use crate::game_data::{Difficulty, is_pvp_area};
-use crate::history::{DUMMY_GROUP, LibraryMeta, PullIndex, history_file_for};
+use crate::history::{AreaCatalog, DUMMY_GROUP, LibraryMeta, LogFacts, PullIndex, history_file_for};
 use crate::storage::data_dir;
 
-/// What a log holds, from the areas it visited plus its recorded pulls.
-/// Sorted and deduplicated; `Empty` when neither says anything, so every log
-/// carries at least one tag and retention is purely tag-based.
-pub fn content_tags(areas: Option<&FileAreaIndex>, rows: &[PullRow]) -> Vec<ContentTag> {
-    let mut tags: Vec<ContentTag> = areas
-        .map(|a| a.areas.iter().map(area_tag).collect())
-        .unwrap_or_default();
+/// The areas a log covers, None when nothing has looked at it yet. The
+/// history's own list (from the full parse) wins; the `LogAreaCache` scan
+/// only stands in for logs whose history predates it or does not exist.
+/// Either way only defined areas and PvP maps count, and any visit the
+/// history recorded is included: a log resumed after a disconnect has no
+/// `AreaEntered` line for the area it continues in, only the recovered visit.
+pub fn log_areas(
+    scanned: Option<&FileAreaIndex>,
+    facts: Option<LogFacts<'_>>,
+    catalog: &AreaCatalog,
+) -> Option<Vec<FileAreaEntry>> {
+    let recorded = facts.map(|f| f.areas).filter(|a| !a.is_empty());
+    let mut areas: Vec<FileAreaEntry> = match (recorded, scanned) {
+        (Some(recorded), _) => recorded
+            .iter()
+            .filter(|a| catalog.area(a.area_id).is_some() || is_pvp_area(a.area_id))
+            .map(|a| FileAreaEntry {
+                area_id: a.area_id,
+                area_name: a.area_name.clone(),
+                difficulty_id: a.difficulty_id,
+                difficulty_name: a.difficulty.clone(),
+            })
+            .collect(),
+        (None, Some(scanned)) => scanned.areas.clone(),
+        (None, None) => return None,
+    };
+    for v in facts.map_or(&[][..], |f| f.visits) {
+        if !areas
+            .iter()
+            .any(|a| a.area_id == v.area_id && a.difficulty_id == v.difficulty_id)
+        {
+            areas.push(FileAreaEntry {
+                area_id: v.area_id,
+                area_name: v.area_name.clone(),
+                difficulty_id: v.difficulty_id,
+                difficulty_name: v.difficulty.clone(),
+            });
+        }
+    }
+    Some(areas)
+}
+
+/// What a log holds, from the areas it covers (see `log_areas`) plus its
+/// recorded pulls. Sorted and deduplicated; `Empty` when neither says
+/// anything, so every log carries at least one tag and retention is purely
+/// tag-based.
+pub fn content_tags(areas: &[FileAreaEntry], rows: &[PullRow]) -> Vec<ContentTag> {
+    let mut tags: Vec<ContentTag> = areas.iter().map(area_tag).collect();
     if rows.iter().any(|r| r.operation == DUMMY_GROUP) {
         tags.push(ContentTag::Dummy);
     }
     // Pulls are only recorded for defined bosses and dummies, so a recorded
     // pull that is neither raid, flashpoint nor dummy is a world/lair boss
-    if rows.iter().any(|r| !r.is_operation && !r.is_flashpoint && r.operation != DUMMY_GROUP) {
+    if rows
+        .iter()
+        .any(|r| !r.is_operation && !r.is_flashpoint && r.operation != DUMMY_GROUP)
+    {
         tags.push(ContentTag::WorldBoss);
     }
     if tags.is_empty() {
@@ -69,6 +119,7 @@ pub struct LibraryView<'a> {
     pub archived: &'a [ArchivedLog],
     pub pulls: &'a PullIndex,
     pub meta: &'a LibraryMeta,
+    pub catalog: &'a AreaCatalog,
     /// The log being tailed, never a candidate
     pub live: Option<&'a Path>,
 }
@@ -101,9 +152,8 @@ fn archive_due(rules: &LogCleanup, age_days: i64) -> bool {
 
 /// Retention only shields a log from deletion: a retained log that is due
 /// for deletion is archived instead when the archive rule covers it, and
-/// kept raw otherwise. A non-empty log that has not been area-indexed yet is
-/// unknown, so it is left alone until it has been (an archive can no longer
-/// be indexed). Returns None when the log is kept.
+/// kept raw otherwise. A non-empty log whose areas are not known yet (no
+/// history, no area scan) is left alone until they are. Returns None when the log is kept.
 fn retained_action(
     action: Action,
     tags: &[ContentTag],
@@ -139,9 +189,10 @@ pub fn plan(view: &LibraryView<'_>, rules: &LogCleanup, today: NaiveDate) -> Cle
             out.skipped_favorites += 1;
             return;
         }
-        let area_index = view.areas.get(path);
-        let content = content_tags(area_index, view.pulls.rows_for(filename));
-        let Some(action) = retained_action(action, &content, area_index.is_some(), size, rules, age, &view.meta.retain) else {
+        let areas = log_areas(view.areas.get(path), view.pulls.facts_for(filename), view.catalog);
+        let content = content_tags(areas.as_deref().unwrap_or_default(), view.pulls.rows_for(filename));
+        let Some(action) = retained_action(action, &content, areas.is_some(), size, rules, age, &view.meta.retain)
+        else {
             out.kept += 1;
             return;
         };
@@ -170,14 +221,16 @@ pub fn plan(view: &LibraryView<'_>, rules: &LogCleanup, today: NaiveDate) -> Cle
         }
     }
     for a in view.archived {
-        let Some((date, _)) = parse_log_filename(&a.filename) else { continue };
+        let Some((date, _)) = parse_log_filename(&a.filename) else {
+            continue;
+        };
         let age = today.signed_duration_since(date).num_days();
         if rules.delete_after_days.is_some_and(|d| age > i64::from(d)) {
             consider(&a.path, &a.filename, date, a.compressed_size, Action::Delete, age);
         }
     }
-    out.archive.sort_by(|a, b| b.size.cmp(&a.size));
-    out.delete.sort_by(|a, b| b.size.cmp(&a.size));
+    out.archive.sort_by_key(|x| std::cmp::Reverse(x.size));
+    out.delete.sort_by_key(|x| std::cmp::Reverse(x.size));
     out
 }
 
@@ -197,8 +250,13 @@ impl LibraryMut<'_> {
         let filename = path.file_name()?.to_str()?;
         // An archived log is addressed by its archive path
         let filename = filename.strip_suffix(".zst").unwrap_or(filename);
-        (!(self.live.is_some_and(|l| l == path) || self.meta.is_favorite(filename)))
-            .then_some(filename)
+        let is_live = self.live.is_some_and(|live| {
+            live == path
+                || live
+                    .canonicalize()
+                    .is_ok_and(|current| path.canonicalize().is_ok_and(|target| target == current))
+        });
+        (!is_live && !self.meta.is_favorite(filename)).then_some(filename)
     }
 
     /// Forget a log that has left the directory, keeping its history and notes.

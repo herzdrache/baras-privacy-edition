@@ -3,19 +3,17 @@
 //! CRUD for boss challenge definitions.
 //! Uses ChallengeDefinition DSL type directly.
 
-use crate::components::editor_sort::{ENCOUNTER_SORT_AZ, SortToggle, apply_rank, use_stable_rank};
 use dioxus::prelude::*;
 
-use crate::components::editor_drawer::{EditorDrawer, use_drawer_guard};
-use crate::components::editor_common::{ENCOUNTER_ORIGIN, Origin, OriginBadge, OriginFilter, origin_counts};
 use crate::api;
-use crate::types::{
-    BossWithPath, ChallengeColumns, ChallengeDefinition, ChallengeMetric, EncounterItem,
-};
+use crate::components::def_list::{ColSort, Column, ListCount, ListHead, NoteMark, name_sort, sort_by_column};
+use crate::components::editor_common::{ENCOUNTER_ORIGIN, Origin, OriginBadge, OriginFilter, origin_counts};
+use crate::components::editor_drawer::use_drawer_guard;
+use crate::types::{BossWithPath, ChallengeColumns, ChallengeDefinition, ChallengeMetric, EncounterItem};
 
+use super::InlineNameCreator;
 use super::challenge_form::ChallengeEditForm;
 use super::tabs::EncounterData;
-use super::InlineNameCreator;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Challenges Tab
@@ -34,8 +32,34 @@ fn default_challenge(name: String) -> ChallengeDefinition {
         color: None,
         columns: ChallengeColumns::TotalPercent,
         difficulties: vec![],
+        per_occurrence: false,
+        personal_best: true,
     }
 }
+
+/// Column names, in the order of the rows' grid
+const COLUMNS: [Column; 5] = [
+    Column::new("Name", "", "Sort by name"),
+    Column::new("Metric", "col-dim", "What the challenge measures"),
+    Column::new(
+        "Conditions",
+        "col-dim col-drop-2",
+        "How many conditions an event must meet to count",
+    ),
+    Column::BLANK,
+    Column::BLANK,
+];
+
+fn sort_text(col: usize, c: &ChallengeDefinition) -> String {
+    match col {
+        1 => c.metric.label().to_string(),
+        2 => format!("{:04}", c.conditions.len()),
+        _ => c.name.clone(),
+    }
+}
+
+/// Column the challenges list is sorted by (session-wide)
+static CHALLENGE_SORT: GlobalSignal<ColSort> = Signal::global(|| name_sort(&COLUMNS));
 
 #[component]
 pub fn ChallengesTab(
@@ -48,10 +72,7 @@ pub fn ChallengesTab(
     let guard = use_drawer_guard();
     // Extract challenges from BossWithPath
     let challenges = boss_with_path.boss.challenges.clone();
-    // A–Z when toggled; renaming leaves the row in place
-    let rank = use_stable_rank(challenges.iter().map(|x| (x.id.as_str(), x.name.as_str())), ENCOUNTER_SORT_AZ());
     let mut sorted_challenges = challenges.clone();
-    apply_rank(&mut sorted_challenges, &rank.read(), |x| &x.id);
     let origin_of = |id: &str| {
         Origin::of(
             boss_with_path.builtin_challenge_ids.iter().any(|b| b == id),
@@ -61,14 +82,14 @@ pub fn ChallengesTab(
     let origin_counts = origin_counts(challenges.iter().map(|x| origin_of(&x.id)));
     let origin_filter = ENCOUNTER_ORIGIN();
     sorted_challenges.retain(|x| origin_filter.is_none_or(|o| origin_of(&x.id) == o));
+    sort_by_column(&mut sorted_challenges, CHALLENGE_SORT(), sort_text);
 
     rsx! {
-        div { class: "challenges-tab",
+        div { class: "def-tab",
             // Header
             div { class: "flex items-center justify-between mb-sm editor-tab-header",
                 div { class: "flex items-center gap-sm",
-                    span { class: "text-sm text-secondary", "{challenges.len()} challenges" }
-                    SortToggle { az: ENCOUNTER_SORT_AZ.signal() }
+                    ListCount { shown: sorted_challenges.len(), total: challenges.len(), noun: "challenges" }
                     OriginFilter { selected: origin_filter, counts: origin_counts, kind: "challenges", on_pick: move |o| *ENCOUNTER_ORIGIN.write() = o }
                 }
                 {
@@ -110,26 +131,32 @@ pub fn ChallengesTab(
             } else if sorted_challenges.is_empty() {
                 div { class: "empty-state text-sm", "No challenges match the filters" }
             } else {
-                for challenge in sorted_challenges.clone() {
-                    {
-                        let challenge_key = challenge.id.clone();
-                        let is_expanded = expanded_challenge() == Some(challenge_key.clone());
-                        let challenges_for_row = challenges.clone();
+                // The column names sit outside the scrolling rows
+                div { class: "def-table",
+                    ListHead { cols: "challenge-cols", columns: &COLUMNS, sort: CHALLENGE_SORT.signal() }
+                    div { class: "def-list",
+                        for challenge in sorted_challenges.clone() {
+                            {
+                                let challenge_key = challenge.id.clone();
+                                let is_expanded = expanded_challenge() == Some(challenge_key.clone());
+                                let challenges_for_row = challenges.clone();
 
-                        rsx! {
-                            ChallengeRow {
-                                key: "{challenge_key}",
-                                challenge: challenge.clone(),
-                                boss_with_path: boss_with_path.clone(),
-                                expanded: is_expanded,
-                                encounter_data: encounter_data.clone(),
-                                on_toggle: move |_| {
-                                    guard.switch(expanded_challenge, if is_expanded { None } else { Some(challenge_key.clone()) });
-                                },
-                                on_change: on_change,
-                                on_status: on_status,
-                                on_collapse: move |_| expanded_challenge.set(None),
-                                all_challenges: challenges_for_row,
+                                rsx! {
+                                    ChallengeRow {
+                                        key: "{challenge_key}",
+                                        challenge: challenge.clone(),
+                                        boss_with_path: boss_with_path.clone(),
+                                        expanded: is_expanded,
+                                        encounter_data: encounter_data.clone(),
+                                        on_toggle: move |_| {
+                                            guard.switch(expanded_challenge, if is_expanded { None } else { Some(challenge_key.clone()) });
+                                        },
+                                        on_change: on_change,
+                                        on_status: on_status,
+                                        on_collapse: move |_| expanded_challenge.set(None),
+                                        all_challenges: challenges_for_row,
+                                    }
+                                }
                             }
                         }
                     }
@@ -161,9 +188,7 @@ fn ChallengeRow(
 
     // Origin classification
     let is_builtin = boss_with_path.builtin_challenge_ids.contains(&challenge.id);
-    let is_modified = boss_with_path
-        .modified_challenge_ids
-        .contains(&challenge.id);
+    let is_modified = boss_with_path.modified_challenge_ids.contains(&challenge.id);
 
     // Clones for enable toggle closure
     let challenge_for_enable = challenge.clone();
@@ -178,21 +203,27 @@ fn ChallengeRow(
         div { class: "list-item", class: if expanded { "expanded" }, class: if !challenge.enabled { "item-disabled" },
             // Header row
             div {
-                class: "list-item-header",
+                class: "list-item-header def-row challenge-cols",
                 onclick: move |_| on_toggle.call(()),
 
-                span { class: "font-medium", "{challenge.name}" }
-                if expanded && is_dirty() {
-                    span { class: "unsaved-indicator", title: "Unsaved changes" }
+                span { class: "col-name", title: "{challenge.id}",
+                    span { class: "def-name truncate", "{challenge.name}" }
+                    NoteMark { note: challenge.description.clone() }
+                    if expanded && is_dirty() {
+                        span { class: "unsaved-indicator", title: "Unsaved changes" }
+                    }
                 }
-                span { class: "text-xs text-mono text-muted", "{challenge.id}" }
-                span { class: "tag", "{metric_label}" }
-                if condition_count > 0 {
-                    span { class: "tag tag-secondary", "{condition_count} conditions" }
+                span { class: "col-dim truncate", "{metric_label}" }
+                span { class: "col-dim col-drop-2 truncate",
+                    match condition_count {
+                        0 => rsx! { span { class: "text-muted", title: "Every event counts", "—" } },
+                        1 => rsx! { "1 condition" },
+                        n => rsx! { "{n} conditions" },
+                    }
                 }
+                OriginBadge { origin: Origin::of(is_builtin, is_modified), kind: "challenge" }
 
-                // Right side - enable toggle
-                div { class: "flex items-center gap-xs ml-auto shrink-0",
+                div { class: "def-row-toggles",
                     span {
                         class: "row-toggle",
                         title: if challenge.enabled { "Disable challenge" } else { "Enable challenge" },
@@ -209,15 +240,13 @@ fn ChallengeRow(
                             let file_path = bwp_for_enable.file_path.clone();
                             let item = EncounterItem::Challenge(updated);
                             spawn(async move {
-                                let _ = api::update_encounter_item(&boss_id, &file_path, &item, None).await;
+                                if let Err(e) = api::update_encounter_item(&boss_id, &file_path, &item, None).await {
+                                    on_status.call((format!("Failed to save: {e}"), true));
+                                }
                             });
                         },
-                        span {
-                            class: if challenge.enabled { "text-success" } else { "text-muted" },
-                            if challenge.enabled { "✓" } else { "○" }
-                        }
+                        i { class: if challenge.enabled { "fa-solid fa-power-off text-success" } else { "fa-solid fa-power-off text-muted" } }
                     }
-                    OriginBadge { origin: Origin::of(is_builtin, is_modified), kind: "challenge" }
                 }
             }
 
@@ -231,56 +260,55 @@ fn ChallengeRow(
                     let file_path_delete = file_path.clone();
 
                     rsx! {
-                        EditorDrawer { title: challenge.name.clone(), dirty: is_dirty(), on_close: on_collapse,
-                            ChallengeEditForm {
-                                challenge: challenge.clone(),
-                                encounter_data: encounter_data,
-                                is_builtin: is_builtin,
-                                on_dirty: move |dirty: bool| is_dirty.set(dirty),
-                                on_save: move |updated: ChallengeDefinition| {
-                                    // Update parent state synchronously so props refresh and dirty indicator clears
-                                    let mut current = all_challenges_for_save.clone();
-                                    if let Some(idx) = current.iter().position(|c| c.id == updated.id) {
-                                        current[idx] = updated.clone();
-                                        on_change.call(current);
+                        ChallengeEditForm {
+                            challenge: challenge.clone(),
+                            encounter_data: encounter_data,
+                            is_builtin: is_builtin,
+                            on_dirty: move |dirty: bool| is_dirty.set(dirty),
+                            on_save: move |updated: ChallengeDefinition| {
+                                // Update parent state synchronously so props refresh and dirty indicator clears
+                                let mut current = all_challenges_for_save.clone();
+                                if let Some(idx) = current.iter().position(|c| c.id == updated.id) {
+                                    current[idx] = updated.clone();
+                                    on_change.call(current);
+                                }
+                                let boss_id = boss_id_save.clone();
+                                let file_path = file_path_save.clone();
+                                let item = EncounterItem::Challenge(updated);
+                                on_status.call(("Saving...".to_string(), false));
+                                spawn(async move {
+                                    match api::update_encounter_item(&boss_id, &file_path, &item, None).await {
+                                        Ok(_) => on_status.call(("Saved".to_string(), false)),
+                                        Err(_) => on_status.call(("Failed to save".to_string(), true)),
                                     }
-                                    let boss_id = boss_id_save.clone();
-                                    let file_path = file_path_save.clone();
-                                    let item = EncounterItem::Challenge(updated);
-                                    on_status.call(("Saving...".to_string(), false));
+                                });
+                            },
+                            on_delete: {
+                                let all_challenges = all_challenges.clone();
+                                move |challenge_to_delete: ChallengeDefinition| {
+                                    let all_challenges = all_challenges.clone();
+                                    let boss_id = boss_id_delete.clone();
+                                    let file_path = file_path_delete.clone();
+                                    let challenge_id = challenge_to_delete.id.clone();
                                     spawn(async move {
-                                        match api::update_encounter_item(&boss_id, &file_path, &item, None).await {
-                                            Ok(_) => on_status.call(("Saved".to_string(), false)),
-                                            Err(_) => on_status.call(("Failed to save".to_string(), true)),
+                                        match api::delete_encounter_item("challenge", &challenge_id, &boss_id, &file_path).await {
+                                            Ok(_) => {
+                                                let updated: Vec<_> = all_challenges.iter()
+                                                    .filter(|c| c.id != challenge_id)
+                                                    .cloned()
+                                                    .collect();
+                                                on_change.call(updated);
+                                                on_collapse.call(());
+                                                on_status.call(("Deleted".to_string(), false));
+                                            }
+                                            Err(err) => {
+                                                on_status.call((err, true));
+                                            }
                                         }
                                     });
-                                },
-                                on_delete: {
-                                    let all_challenges = all_challenges.clone();
-                                    move |challenge_to_delete: ChallengeDefinition| {
-                                        let all_challenges = all_challenges.clone();
-                                        let boss_id = boss_id_delete.clone();
-                                        let file_path = file_path_delete.clone();
-                                        let challenge_id = challenge_to_delete.id.clone();
-                                        spawn(async move {
-                                            match api::delete_encounter_item("challenge", &challenge_id, &boss_id, &file_path).await {
-                                                Ok(_) => {
-                                                    let updated: Vec<_> = all_challenges.iter()
-                                                        .filter(|c| c.id != challenge_id)
-                                                        .cloned()
-                                                        .collect();
-                                                    on_change.call(updated);
-                                                    on_collapse.call(());
-                                                    on_status.call(("Deleted".to_string(), false));
-                                                }
-                                                Err(err) => {
-                                                    on_status.call((err, true));
-                                                }
-                                            }
-                                        });
-                                    }
-                                },
-                            }
+                                }
+                            },
+                            on_close: on_collapse,
                         }
                     }
                 }
@@ -294,14 +322,21 @@ fn ChallengeRow(
 // ─────────────────────────────────────────────────────────────────────────────
 
 #[component]
-pub fn IdChipEditor(
-    ids: Vec<u64>,
-    placeholder: &'static str,
-    on_change: EventHandler<Vec<u64>>,
-) -> Element {
+pub fn IdChipEditor(ids: Vec<u64>, placeholder: &'static str, on_change: EventHandler<Vec<u64>>) -> Element {
     let mut new_input = use_signal(String::new);
-    let ids_for_keydown = ids.clone();
-    let ids_for_click = ids.clone();
+    let list = ids.clone();
+    let mut add = move || {
+        // Text that isn't a number stays in the box to be corrected
+        let Ok(id) = new_input.peek().trim().parse::<u64>() else {
+            return;
+        };
+        if !list.contains(&id) {
+            let mut next = list.clone();
+            next.push(id);
+            on_change.call(next);
+        }
+        new_input.set(String::new());
+    };
 
     rsx! {
         div { class: "flex-col gap-xs",
@@ -315,6 +350,7 @@ pub fn IdChipEditor(
                                 span { class: "chip text-mono",
                                     "{id}"
                                     button {
+                                        title: "Remove",
                                         class: "chip-remove",
                                         onclick: move |_| {
                                             let mut new_ids = ids_clone.clone();
@@ -338,32 +374,17 @@ pub fn IdChipEditor(
                     placeholder: placeholder,
                     value: "{new_input}",
                     oninput: move |e| new_input.set(e.value()),
-                    onkeydown: move |e| {
-                        if e.key() == Key::Enter && !new_input().trim().is_empty()
-                            && let Ok(id) = new_input().trim().parse::<u64>() {
-                                let mut new_ids = ids_for_keydown.clone();
-                                if !new_ids.contains(&id) {
-                                    new_ids.push(id);
-                                    on_change.call(new_ids);
-                                }
-                                new_input.set(String::new());
-                            }
-                    }
-                }
-                button {
-                    class: "btn btn-sm",
-                    onclick: move |_| {
-                        if let Ok(id) = new_input().trim().parse::<u64>() {
-                            let mut new_ids = ids_for_click.clone();
-                            if !new_ids.contains(&id) {
-                                new_ids.push(id);
-                                on_change.call(new_ids);
-                            }
-                            new_input.set(String::new());
-                        }
+                    onkeydown: {
+                        let mut add = add.clone();
+                        move |e| if e.key() == Key::Enter { add() }
                     },
-                    "Add"
+                    // A typed value counts without Enter: Save would otherwise drop it
+                    onblur: {
+                        let mut add = add.clone();
+                        move |_| add()
+                    },
                 }
+                button { class: "btn btn-sm", onclick: move |_| add(), "Add" }
             }
         }
     }

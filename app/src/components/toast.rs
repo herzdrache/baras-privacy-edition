@@ -13,9 +13,11 @@ use crate::api;
 pub enum ToastSeverity {
     /// Success messages - 5 second duration
     Success,
-    /// Normal warnings/errors - 5 second duration
+    /// Notices that need no action - 5 second duration
+    Info,
+    /// Warnings/errors - stay until dismissed
     Normal,
-    /// Critical errors - 7 second duration
+    /// Critical errors - stay until dismissed
     Critical,
 }
 
@@ -42,16 +44,23 @@ impl ToastManager {
     /// Create a new toast manager with empty state.
     pub fn new() -> Self {
         Self {
-            toasts: Signal::new(vec![]),
-            next_id: Signal::new(0),
+            // Root-owned: `spawn_forever` tasks (the file opener) show toasts
+            toasts: Signal::new_in_scope(vec![], ScopeId::ROOT),
+            next_id: Signal::new_in_scope(0, ScopeId::ROOT),
         }
     }
 
     /// Show a toast notification.
     ///
-    /// Toast will auto-dismiss after 5 seconds (Normal) or 7 seconds (Critical).
-    /// Maximum 5 toasts are shown at once - oldest is removed if exceeded.
+    /// Success and Info auto-dismiss after 5 seconds; a failure stays until
+    /// closed so it can't be missed. Maximum 5 toasts are shown at once -
+    /// oldest is removed if exceeded.
     pub fn show(&mut self, message: impl Into<String>, severity: ToastSeverity) {
+        self.show_id(message, severity);
+    }
+
+    /// `show`, returning the toast's id for `dismiss`
+    pub fn show_id(&mut self, message: impl Into<String>, severity: ToastSeverity) -> u32 {
         let id = *self.next_id.peek();
         *self.next_id.write() += 1;
 
@@ -71,24 +80,23 @@ impl ToastManager {
             toasts.push(toast);
         }
 
-        // Auto-dismiss after timeout
-        let mut toasts_signal = self.toasts;
-        let duration = match severity {
-            ToastSeverity::Success => 5000,
-            ToastSeverity::Normal => 5000,
-            ToastSeverity::Critical => 7000,
-        };
+        if matches!(severity, ToastSeverity::Success | ToastSeverity::Info) {
+            self.dismiss_after(id, 5000);
+        }
+        id
+    }
 
-        spawn(async move {
-            TimeoutFuture::new(duration).await;
-            toasts_signal.write().retain(|t| t.id != id);
+    /// Auto-dismiss on a plain browser task rather than a Dioxus `spawn`: toasts
+    /// are also shown from Tauri event callbacks, outside the runtime, and the
+    /// timer must outlive whichever component asked for the toast.
+    fn dismiss_after(&self, id: u32, duration_ms: u32) {
+        let mut toasts = self.toasts;
+        wasm_bindgen_futures::spawn_local(async move {
+            TimeoutFuture::new(duration_ms).await;
+            let _ = toasts.try_write().map(|mut w| w.retain(|t| t.id != id));
         });
     }
 
-    /// Show a persistent toast notification.
-    ///
-    /// Toast will NOT auto-dismiss - user must click the X button to close it.
-    /// Maximum 5 toasts are shown at once - oldest is removed if exceeded.
     /// Show a toast with a clickable link that auto-dismisses after `duration_ms`.
     pub fn show_with_link(
         &mut self,
@@ -115,11 +123,7 @@ impl ToastManager {
             toasts.push(toast);
         }
 
-        let mut toasts_signal = self.toasts;
-        spawn(async move {
-            TimeoutFuture::new(duration_ms).await;
-            toasts_signal.write().retain(|t| t.id != id);
-        });
+        self.dismiss_after(id, duration_ms);
     }
 
     /// Manually dismiss a toast by ID.
@@ -163,12 +167,14 @@ pub fn ToastFrame() -> Element {
                     key: "{toast.id}",
                     class: match toast.severity {
                         ToastSeverity::Success => "toast toast-success",
+                        ToastSeverity::Info => "toast toast-info",
                         ToastSeverity::Normal => "toast",
                         ToastSeverity::Critical => "toast toast-critical",
                     },
                     span { class: "toast-icon",
                         match toast.severity {
                             ToastSeverity::Success => rsx! { i { class: "fa-solid fa-circle-check" } },
+                            ToastSeverity::Info => rsx! { i { class: "fa-solid fa-circle-info" } },
                             _ => rsx! { i { class: "fa-solid fa-triangle-exclamation" } },
                         }
                     }
@@ -191,11 +197,12 @@ pub fn ToastFrame() -> Element {
                     }
                     button {
                         class: "toast-close",
+                        title: "Dismiss",
                         onclick: {
                             let id = toast.id;
                             move |_| manager.dismiss(id)
                         },
-                        "X"
+                        i { class: "fa-solid fa-xmark" }
                     }
                 }
             }

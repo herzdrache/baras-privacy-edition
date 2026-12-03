@@ -12,18 +12,29 @@ use std::time::SystemTime;
 use hashbrown::{HashMap, HashSet};
 
 use baras_types::history::{
-    BossNode, HistoryStatus, PullFilter, PullHistoryOverview, keeps, PullRow, PvpMatchRow, RunSummary, TimerStart,
+    AreaSeen, BossNode, DummyRow, HistoryStatus, InstanceVisit, LogContinuity, LogLink, PullFilter,
+    PullHistoryOverview, PullRow, PvpMatchRow, RunLink, RunSummary, TimerStart, keeps,
 };
 
 use super::catalog::AreaCatalog;
+use super::dummy::dummy_rows;
 use super::meta::LibraryMeta;
 use super::pvp::pvp_rows;
 use super::record::PullRecord;
-use super::runs::{apply_meta, run_matches, runs_of_log};
-use crate::game_data::{game_version_at, server_name};
+use super::runs::{BuiltRun, RunSource, apply_meta, build_runs, run_matches};
 use super::store::{HISTORY_VERSION, HistoryHeader, LogHistory, history_file_name};
-use super::{DUMMY_GROUP, history_dir};
+use super::{DUMMY_GROUP, difficulty_parts, history_dir};
 use crate::encounter::PhaseType;
+use crate::game_data::{game_version_at, server_name};
+
+/// A run with what its recap needs to load.
+pub struct FoundRun {
+    pub summary: RunSummary,
+    pub rows: Vec<PullRow>,
+    /// Filenames of every log the run touches, trash-only ones included
+    pub logs: Vec<String>,
+    pub window: Option<(i64, i64)>,
+}
 
 struct IndexedLog {
     modified: SystemTime,
@@ -42,7 +53,36 @@ struct IndexedLog {
     /// Warzone matches and arena rounds, kept out of `rows` so the boss views
     /// never see them
     pvp: Vec<PvpMatchRow>,
+    /// Training dummy kills; the dummy parses in `rows` are there for the
+    /// library only and never reach the boss views
+    dummy: Vec<DummyRow>,
     timer_starts: Vec<TimerStart>,
+    visits: Vec<InstanceVisit>,
+    continuity: LogContinuity,
+    areas: Vec<AreaSeen>,
+}
+
+/// What one log's history says about its content and its neighbours.
+#[derive(Clone, Copy)]
+pub struct LogFacts<'a> {
+    /// Every area entered; empty for files written before areas were recorded
+    pub areas: &'a [AreaSeen],
+    /// Instanced visits, including one a resumed log never named with an
+    /// `AreaEntered` line
+    pub visits: &'a [InstanceVisit],
+    pub continuity: &'a LogContinuity,
+    /// Filename of the log that resumed this one after a crash or disconnect
+    pub continued_in: Option<&'a str>,
+}
+
+impl LogFacts<'_> {
+    pub fn link(&self) -> LogLink {
+        LogLink {
+            mid_start: self.continuity.mid_start,
+            resumed_from: self.continuity.resumed_from.clone(),
+            continued_in: self.continued_in.map(str::to_owned),
+        }
+    }
 }
 
 /// What a refresh found that the caller may want to act on.
@@ -56,6 +96,8 @@ pub struct RefreshReport {
 #[derive(Default)]
 pub struct PullIndex {
     logs: HashMap<String, IndexedLog>,
+    /// Resumed log filename -> the log that resumed it (see `LogContinuity::resumed_from`)
+    continued_in: HashMap<String, String>,
 }
 
 impl PullIndex {
@@ -70,11 +112,7 @@ impl PullIndex {
             if path.extension().is_none_or(|e| e != "json") {
                 continue;
             }
-            let Some(name) = path
-                .file_name()
-                .and_then(|f| f.to_str())
-                .map(str::to_string)
-            else {
+            let Some(name) = path.file_name().and_then(|f| f.to_str()).map(str::to_string) else {
                 continue;
             };
             let modified = entry.metadata()?.modified()?;
@@ -86,9 +124,7 @@ impl PullIndex {
                 Ok(loaded) => {
                     let history = loaded.history;
                     for (start_ms, link) in loaded.legacy_parsely {
-                        report
-                            .legacy_parsely
-                            .push((history.filename.clone(), start_ms, link));
+                        report.legacy_parsely.push((history.filename.clone(), start_ms, link));
                     }
                     let log_path = history.log_path(log_dir);
                     let stale = is_stale(&history, &log_path);
@@ -99,11 +135,13 @@ impl PullIndex {
                         .map(|p| row_from(&history, p))
                         .collect();
                     let pvp = pvp_rows(&history);
-                    let server = rows.iter().map(|r| r.server.clone()).find(|s| !s.is_empty()).unwrap_or_default();
-                    let started_ms = history
-                        .started_at
-                        .map(|t| t.and_utc().timestamp_millis())
-                        .unwrap_or(0);
+                    let dummy = dummy_rows(&history);
+                    let server = rows
+                        .iter()
+                        .map(|r| r.server.clone())
+                        .find(|s| !s.is_empty())
+                        .unwrap_or_default();
+                    let started_ms = history.started_at.map(|t| t.and_utc().timestamp_millis()).unwrap_or(0);
                     self.logs.insert(
                         name,
                         IndexedLog {
@@ -115,7 +153,11 @@ impl PullIndex {
                             stale,
                             rows,
                             pvp,
+                            dummy,
                             timer_starts: history.timer_starts,
+                            visits: history.visits,
+                            continuity: history.continuity,
+                            areas: history.areas,
                         },
                     );
                 }
@@ -125,6 +167,11 @@ impl PullIndex {
             }
         }
         self.logs.retain(|name, _| seen.contains(name));
+        self.continued_in = self
+            .logs
+            .iter()
+            .filter_map(|(name, l)| Some((l.continuity.resumed_from.clone()?, log_file_name(name))))
+            .collect();
         self.backfill_area_ids();
         Ok(report)
     }
@@ -141,7 +188,12 @@ impl PullIndex {
         if known.is_empty() {
             return;
         }
-        for row in self.logs.values_mut().flat_map(|l| l.rows.iter_mut()).filter(|r| r.area_id == 0) {
+        for row in self
+            .logs
+            .values_mut()
+            .flat_map(|l| l.rows.iter_mut())
+            .filter(|r| r.area_id == 0)
+        {
             if let Some(id) = known.get(&row.operation) {
                 row.area_id = *id;
             }
@@ -189,28 +241,23 @@ impl PullIndex {
         };
         let mut keyed: Vec<(usize, BossNode)> = counts
             .into_iter()
-            .map(|((operation, boss), (pulls, kills, area_id, is_operation, is_flashpoint))| {
-                (
-                    order(area_id, boss),
-                    BossNode {
-                        operation: operation.to_string(),
-                        boss: boss.to_string(),
-                        pulls,
-                        kills,
-                        is_operation,
-                        is_flashpoint,
-                    },
-                )
-            })
+            .map(
+                |((operation, boss), (pulls, kills, area_id, is_operation, is_flashpoint))| {
+                    (
+                        order(area_id, boss),
+                        BossNode {
+                            operation: operation.to_string(),
+                            boss: boss.to_string(),
+                            pulls,
+                            kills,
+                            is_operation,
+                            is_flashpoint,
+                        },
+                    )
+                },
+            )
             .collect();
-        keyed.sort_by(|(oa, a), (ob, b)| {
-            (a.operation == DUMMY_GROUP, &a.operation, oa, &a.boss).cmp(&(
-                b.operation == DUMMY_GROUP,
-                &b.operation,
-                ob,
-                &b.boss,
-            ))
-        });
+        keyed.sort_by(|(oa, a), (ob, b)| (&a.operation, oa, &a.boss).cmp(&(&b.operation, ob, &b.boss)));
         let bosses: Vec<BossNode> = keyed.into_iter().map(|(_, n)| n).collect();
         PullHistoryOverview {
             characters,
@@ -233,9 +280,9 @@ impl PullIndex {
         meta: &LibraryMeta,
     ) -> Vec<PullRow> {
         let mut out = Vec::new();
+        let pull_tags = self.pull_tags(catalog, meta);
         for log in self.logs.values() {
             let mut exists = None;
-            let mut ranges = None;
             for r in log
                 .rows
                 .iter()
@@ -245,8 +292,7 @@ impl PullIndex {
                 if hidden && !filter.show_hidden {
                     continue;
                 }
-                let ranges = ranges.get_or_insert_with(|| log.tag_ranges(catalog, meta));
-                let tags = tags_at(ranges, r.start_ms);
+                let tags = tags_of(&pull_tags, r);
                 if !filter.tags.is_empty() && !filter.tags.iter().any(|t| tags.contains(t)) {
                     continue;
                 }
@@ -271,9 +317,9 @@ impl PullIndex {
     /// note attached by `meta`.
     pub fn runs(&self, catalog: &AreaCatalog, filter: &PullFilter, meta: &LibraryMeta) -> Vec<RunSummary> {
         let mut out: Vec<RunSummary> = self
-            .logs
-            .values()
-            .flat_map(|log| log.runs(catalog, meta))
+            .built_runs(catalog, meta)
+            .into_iter()
+            .map(|r| r.summary)
             .filter(|r| run_matches(r, filter))
             .collect();
         out.sort_by(|a, b| b.started.cmp(&a.started));
@@ -287,39 +333,120 @@ impl PullIndex {
         start_ms: i64,
         catalog: &AreaCatalog,
         meta: &LibraryMeta,
-    ) -> Option<(RunSummary, Vec<PullRow>)> {
-        let log = self.logs.get(history_file_name(log_filename).as_str())?;
-        let run = log.runs(catalog, meta).into_iter().find(|r| r.start_ms == start_ms)?;
-        let end = run.start_ms + run.span_secs * 1000;
-        let mut rows: Vec<PullRow> = log
+    ) -> Option<FoundRun> {
+        let run = self
+            .built_runs(catalog, meta)
+            .into_iter()
+            .find(|r| r.summary.filename == log_filename && r.summary.start_ms == start_ms)?;
+        // A run can span logs, so each pull opens in its own
+        let rows = run
             .rows
             .iter()
-            .filter(|r| (r.is_operation || r.is_flashpoint) && r.start_ms >= run.start_ms && r.start_ms <= end)
-            .filter(|r| r.area_id == run.area_id && r.difficulty == run.difficulty)
-            .cloned()
+            .map(|r| {
+                let mut row = (*r).clone();
+                if let Some(log) = self.logs.get(history_file_name(&r.filename).as_str()) {
+                    (row.path, row.archived) = log.location();
+                }
+                row.tags = run.summary.tags.clone();
+                row
+            })
             .collect();
-        rows.sort_by_key(|r| r.start_ms);
-        for r in &mut rows {
-            r.path = run.path.clone();
-            r.archived = run.archived;
-            r.tags = run.tags.clone();
+        // Sources in the same order `built_runs` built them from
+        let mut names: Vec<&String> = self.logs.keys().collect();
+        names.sort();
+        let logs = run
+            .srcs
+            .iter()
+            .filter_map(|&i| names.get(i))
+            .filter_map(|n| self.logs.get(n.as_str()))
+            .filter_map(|l| l.log_path.file_name()?.to_str().map(str::to_string))
+            .collect();
+        Some(FoundRun {
+            summary: run.summary,
+            rows,
+            logs,
+            window: run.window,
+        })
+    }
+
+    /// The run each pull of one log belongs to.
+    pub fn run_links(&self, log_filename: &str, catalog: &AreaCatalog, meta: &LibraryMeta) -> Vec<RunLink> {
+        self.built_runs(catalog, meta)
+            .iter()
+            .flat_map(|run| {
+                run.rows.iter().filter(|r| r.filename == log_filename).map(|r| RunLink {
+                    encounter_id: r.encounter_id,
+                    filename: run.summary.filename.clone(),
+                    start_ms: run.summary.start_ms,
+                    is_flashpoint: run.summary.is_flashpoint,
+                })
+            })
+            .collect()
+    }
+
+    /// Runs across every log, with the user's tags and note attached. A run
+    /// merged from several logs keeps whichever of its old keys carries them.
+    fn built_runs(&self, catalog: &AreaCatalog, meta: &LibraryMeta) -> Vec<BuiltRun<'_>> {
+        // Sorted so equal-time visits chain the same way on every query
+        let mut logs: Vec<(&String, &IndexedLog)> = self.logs.iter().collect();
+        logs.sort_by_key(|(name, _)| *name);
+        let sources: Vec<RunSource> = logs
+            .into_iter()
+            .map(|(_, log)| {
+                let (path, archived) = log.location();
+                RunSource {
+                    rows: &log.rows,
+                    visits: &log.visits,
+                    timer_starts: &log.timer_starts,
+                    path,
+                    archived,
+                    character: &log.character,
+                }
+            })
+            .collect();
+        let mut runs = build_runs(&sources, catalog);
+        for run in &mut runs {
+            let found = run.rows.iter().find_map(|r| meta.run(&r.filename, r.start_ms));
+            apply_meta(&mut run.summary, found.cloned());
         }
-        Some((run, rows))
+        runs
+    }
+
+    /// Run tags per pull, keyed by `(filename, start_ms)`
+    fn pull_tags(&self, catalog: &AreaCatalog, meta: &LibraryMeta) -> HashMap<(&str, i64), Vec<String>> {
+        let mut out = HashMap::new();
+        if meta.run_tags().is_empty() {
+            return out;
+        }
+        for run in self
+            .built_runs(catalog, meta)
+            .into_iter()
+            .filter(|r| !r.summary.tags.is_empty())
+        {
+            for r in run.rows {
+                out.insert((r.filename.as_str(), r.start_ms), run.summary.tags.clone());
+            }
+        }
+        out
     }
 
     /// Every row passing `filter`, across logs. Run tags are only resolved
     /// when the filter asks for one.
     fn filtered(&self, filter: &PullFilter, catalog: &AreaCatalog, meta: &LibraryMeta) -> Vec<&PullRow> {
         let mut out = Vec::new();
+        let pull_tags = (!filter.tags.is_empty()).then(|| self.pull_tags(catalog, meta));
         for log in self.logs.values() {
-            let ranges = (!filter.tags.is_empty()).then(|| log.tag_ranges(catalog, meta));
-            for r in log.rows.iter().filter(|r| matches(r, filter)) {
+            for r in log
+                .rows
+                .iter()
+                .filter(|r| r.operation != DUMMY_GROUP && matches(r, filter))
+            {
                 // Hidden pulls stay out of the boss counts too
                 if !filter.show_hidden && meta.is_pull_hidden(&r.filename, r.start_ms) {
                     continue;
                 }
-                if let Some(ranges) = &ranges
-                    && !filter.tags.iter().any(|t| tags_at(ranges, r.start_ms).contains(t))
+                if let Some(pull_tags) = &pull_tags
+                    && !filter.tags.iter().any(|t| tags_of(pull_tags, r).contains(t))
                 {
                     continue;
                 }
@@ -341,8 +468,41 @@ impl PullIndex {
             .map(|l| (l.rows.as_slice(), l.stale))
     }
 
+    /// None when the log has no history file.
+    pub fn facts_for(&self, log_filename: &str) -> Option<LogFacts<'_>> {
+        let log = self.logs.get(history_file_name(log_filename).as_str())?;
+        Some(LogFacts {
+            areas: &log.areas,
+            visits: &log.visits,
+            continuity: &log.continuity,
+            continued_in: self.continued_in.get(log_filename).map(String::as_str),
+        })
+    }
+
+    /// Boss pulls across logs; dummy parses have their own view
     fn rows(&self) -> impl Iterator<Item = &PullRow> {
-        self.logs.values().flat_map(|l| l.rows.iter())
+        self.logs
+            .values()
+            .flat_map(|l| l.rows.iter())
+            .filter(|r| r.operation != DUMMY_GROUP)
+    }
+
+    /// Every training dummy kill, newest first, with `path` set when the
+    /// log exists.
+    pub fn dummy_parses(&self) -> Vec<DummyRow> {
+        let mut out = Vec::new();
+        for log in self.logs.values().filter(|l| !l.dummy.is_empty()) {
+            let path = log
+                .log_path
+                .is_file()
+                .then(|| log.log_path.to_string_lossy().into_owned());
+            out.extend(log.dummy.iter().cloned().map(|mut d| {
+                d.path = path.clone();
+                d
+            }));
+        }
+        out.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+        out
     }
 
     /// Every PvP match and arena round, newest first, with `path` set when
@@ -350,7 +510,10 @@ impl PullIndex {
     pub fn pvp_matches(&self) -> Vec<PvpMatchRow> {
         let mut out = Vec::new();
         for log in self.logs.values().filter(|l| !l.pvp.is_empty()) {
-            let path = log.log_path.is_file().then(|| log.log_path.to_string_lossy().into_owned());
+            let path = log
+                .log_path
+                .is_file()
+                .then(|| log.log_path.to_string_lossy().into_owned());
             out.extend(log.pvp.iter().cloned().map(|mut m| {
                 m.path = path.clone();
                 m
@@ -382,41 +545,38 @@ pub struct LogRef<'a> {
 }
 
 impl IndexedLog {
-    /// Runs with the user's tags and note attached
-    fn runs(&self, catalog: &AreaCatalog, meta: &LibraryMeta) -> Vec<RunSummary> {
-        let path = self.log_path.is_file().then(|| self.log_path.to_string_lossy().into_owned());
+    /// `(path, archived)`: the log on disk, else whether the archive has it
+    fn location(&self) -> (Option<String>, bool) {
+        let path = self
+            .log_path
+            .is_file()
+            .then(|| self.log_path.to_string_lossy().into_owned());
         let archived = path.is_none()
-            && self.rows.first().is_some_and(|r| crate::library::archived_log(&r.filename).is_some());
-        let mut runs = runs_of_log(&self.rows, &self.timer_starts, path.as_deref(), catalog);
-        for r in &mut runs {
-            r.archived = archived;
-            apply_meta(r, meta.run(&r.filename, r.start_ms).cloned());
-        }
-        runs
-    }
-
-    /// `(start_ms, end_ms, tags)` per run, for tagging pulls
-    fn tag_ranges(&self, catalog: &AreaCatalog, meta: &LibraryMeta) -> Vec<(i64, i64, Vec<String>)> {
-        self.runs(catalog, meta)
-            .into_iter()
-            .filter(|r| !r.tags.is_empty())
-            .map(|r| (r.start_ms, r.start_ms + r.span_secs * 1000, r.tags))
-            .collect()
+            && self
+                .rows
+                .first()
+                .is_some_and(|r| crate::library::archived_log(&r.filename).is_some());
+        (path, archived)
     }
 }
 
-fn tags_at(ranges: &[(i64, i64, Vec<String>)], start_ms: i64) -> &[String] {
-    ranges
-        .iter()
-        .find(|(s, e, _)| start_ms >= *s && start_ms <= *e)
-        .map_or(&[], |(_, _, t)| t.as_slice())
+fn tags_of<'a>(pull_tags: &'a HashMap<(&'a str, i64), Vec<String>>, r: &'a PullRow) -> &'a [String] {
+    pull_tags
+        .get(&(r.filename.as_str(), r.start_ms))
+        .map_or(&[], Vec::as_slice)
 }
 
 /// Old store version, or the log (in the directory or the archive) no longer
 /// matches the header. A log that is gone from both is not stale: there is
 /// nothing to re-scan from.
+/// The log filename an index key (`<log stem>.json`) stands for.
+fn log_file_name(history_name: &str) -> String {
+    format!("{}.txt", history_name.strip_suffix(".json").unwrap_or(history_name))
+}
+
 fn is_stale(history: &LogHistory, log_path: &Path) -> bool {
     let header = HistoryHeader {
+        character_name: None,
         version: history.version,
         source_len: history.source_len,
         source_mtime: history.source_mtime,
@@ -431,12 +591,14 @@ fn is_stale(history: &LogHistory, log_path: &Path) -> bool {
 }
 
 fn matches(r: &PullRow, f: &PullFilter) -> bool {
+    let (tier, size) = difficulty_parts(&r.difficulty);
     keeps(&f.characters, &r.character)
         && (f.role.is_empty() || r.role.as_deref() == Some(f.role.as_str()))
         && (f.disciplines.is_empty() || r.discipline.as_ref().is_some_and(|d| f.disciplines.contains(d)))
-        && (f.tier.is_empty() || r.difficulty.contains(f.tier.as_str()))
-        && (f.group_size.is_empty() || r.is_flashpoint || r.difficulty.split(' ').next() == Some(f.group_size.as_str()))
+        && (f.tier.is_empty() || tier == f.tier)
+        && (f.group_size.is_empty() || r.is_flashpoint || size.to_string() == f.group_size)
         && (!f.kills_only || r.success)
+        && r.duration_seconds >= i64::from(f.min_pull_secs)
         && keeps(&f.servers, &r.server)
         && keeps(&f.game_versions, &r.game_version)
         && in_date_range(&r.timestamp, f)
@@ -445,34 +607,24 @@ fn matches(r: &PullRow, f: &PullFilter) -> bool {
 /// ISO timestamps compare lexicographically, so day bounds need no parsing
 fn in_date_range(timestamp: &str, f: &PullFilter) -> bool {
     let day = timestamp.get(..10).unwrap_or(timestamp);
-    (f.date_from.is_empty() || day >= f.date_from.as_str())
-        && (f.date_to.is_empty() || day <= f.date_to.as_str())
+    (f.date_from.is_empty() || day >= f.date_from.as_str()) && (f.date_to.is_empty() || day <= f.date_to.as_str())
 }
 
 fn distinct<'a>(it: impl Iterator<Item = &'a str>) -> Vec<String> {
-    let mut v: Vec<String> = it
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .map(str::to_string)
-        .collect();
+    let mut v: Vec<String> = it.collect::<HashSet<_>>().into_iter().map(str::to_string).collect();
     v.sort();
     v
 }
 
 fn row_from(log: &LogHistory, p: &PullRecord) -> PullRow {
-    let character = log
-        .character_name
-        .clone()
-        .unwrap_or_else(|| "Unknown".into());
+    let character = log.character_name.clone().unwrap_or_else(|| "Unknown".into());
     let me = p.roster.iter().find(|m| m.name == character);
     let (operation, boss) = if p.kind == PhaseType::DummyParse {
         (DUMMY_GROUP.to_string(), DUMMY_GROUP.to_string())
     } else {
         (
             p.area_name.clone(),
-            p.boss_name
-                .clone()
-                .unwrap_or_else(|| p.display_name.clone()),
+            p.boss_name.clone().unwrap_or_else(|| p.display_name.clone()),
         )
     };
     let progress = p.progress.as_ref();
@@ -518,6 +670,11 @@ fn row_from(log: &LogHistory, p: &PullRecord) -> PullRow {
         my_deaths: p.deaths.iter().filter(|d| d.name == character).count() as u16,
         raid_size: p.raid_size,
         partial: p.partial,
+        // Challenge values only count on kills, whatever the page's filter
+        challenges: me
+            .filter(|_| p.success)
+            .map(|m| p.challenges.iter().filter_map(|c| c.for_owner(m.entity_id)).collect())
+            .unwrap_or_default(),
         character,
     }
 }

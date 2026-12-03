@@ -15,8 +15,12 @@ timed_run_minutes = 120
 
 [[boss]]
 id = "writhing_horror"
+parsely_slug = "the-writhing-horror"
 name = "The Writhing Horror"
 difficulties = ["story", "veteran", "master"]
+map_pages = [
+    "terror_from_beyond__map_asation_facility_interior.webp",
+]
 
 [[boss.entities]]
 name = "The Writhing Horror"
@@ -110,6 +114,7 @@ difficulties = ["veteran", "master"]
 is_alert = true
 trigger = { type = "effect_applied", effects = [
   3010686175150344,
+  3010737714757896,
 ], target = "local_player" }
 
 [[boss.timer]]
@@ -123,7 +128,7 @@ difficulties = ["story", "veteran", "master"]
 
 [boss.timer.trigger]
 type = "effect_removed"
-effects = [3010626045607936]
+effects = [3010626045607936, 2951909547704320]
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Boss 2: The Dread Guard
@@ -131,8 +136,12 @@ effects = [3010626045607936]
 
 [[boss]]
 id = "dread_guard"
+parsely_slug = "dread-guards"
 name = "The Dread Guard"
 difficulties = ["story", "veteran", "master"]
+map_pages = [
+    "terror_from_beyond__map_asation_ruins.webp",
+]
 
 [[boss.entities]]
 name = "Heirad"
@@ -220,7 +229,7 @@ difficulties = ["story", "veteran", "master"]
 
 [boss.timer.trigger]
 type = "effect_applied"
-effects = [3014637545062400]
+effects = [3014637545062400, 3021840205217792]
 
 [boss.timer.cancel_trigger]
 type = "any_of"
@@ -243,7 +252,7 @@ difficulties = ["master", "veteran", "story"]
 
 [boss.timer.trigger]
 type = "damage_taken"
-abilities = [3014637545062400]
+abilities = [3014637545062400, 3021840205217792]
 
 # -- Ciphas phase --
 [[boss.timer]]
@@ -267,7 +276,7 @@ show_at_secs = 10.0
 
 [boss.timer.trigger]
 type = "effect_applied"
-effects = [3014620365193473]
+effects = [3014620365193473, 3021750010904833]
 
 [boss.timer.cancel_trigger]
 type = "phase_entered"
@@ -286,7 +295,7 @@ difficulties = ["veteran"]
 
 [boss.timer.trigger]
 type = "effect_applied"
-effects = [3014573120552960]
+effects = [3014573120552960, 3021681291427840]
 target = "local_player"
 
 [boss.timer.cancel_trigger]
@@ -306,7 +315,7 @@ difficulties = ["master"]
 
 [boss.timer.trigger]
 type = "effect_applied"
-effects = [3014573120552960]
+effects = [3014573120552960, 3021681291427840]
 target = "local_player"
 
 [boss.timer.cancel_trigger]
@@ -316,7 +325,7 @@ phase_id = "dg_kelsara"
 [[boss.timer]]
 id = "dg_doom_sm"
 name = "Doom"
-trigger = { type = "effect_applied", effects = [3014573120552960] }
+trigger = { type = "effect_applied", effects = [3014573120552960, 3021681291427840] }
 duration_secs = 34.0
 alert_on = "countdown"
 alert_countdown_secs = 3.0
@@ -334,7 +343,7 @@ difficulties = ["veteran", "master"]
 
 [boss.timer.trigger]
 type = "effect_applied"
-effects = [3014512991011084]
+effects = [3014512991011084, 3021612571951372]
 target = "local_player"
 
 [[boss.timer]]
@@ -348,7 +357,7 @@ display_target = "none"
 
 [boss.timer.trigger]
 type = "effect_applied"
-effects = [3014512991011084]
+effects = [3014512991011084, 3021612571951372]
 
 [[boss.timer]]
 id = "dg_at_12_circles"
@@ -419,11 +428,11 @@ difficulties = ["veteran", "master"]
 
 [boss.timer.trigger]
 type = "effect_applied"
-effects = [3014543055781888]
+effects = [3014543055781888, 3021651226656768]
 
 [boss.timer.cancel_trigger]
 type = "effect_removed"
-effects = [3014543055781888]
+effects = [3014543055781888, 3021651226656768]
 
 [[boss.timer]]
 id = "dg_wither"
@@ -435,7 +444,7 @@ difficulties = ["master", "veteran"]
 
 [boss.timer.trigger]
 type = "effect_applied"
-effects = [3014530170880000]
+effects = [3014530170880000, 3021629751820288]
 
 [[boss.timer]]
 id = "dg_overload"
@@ -448,7 +457,7 @@ show_at_secs = 10.0
 
 [boss.timer.trigger]
 type = "effect_applied"
-effects = [3014530170880000]
+effects = [3014530170880000, 3021629751820288]
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Boss 3: Operator IX
@@ -456,8 +465,12 @@ effects = [3014530170880000]
 
 [[boss]]
 id = "op_ix"
+parsely_slug = "operator-ix"
 name = "Operator IX"
 difficulties = ["story", "veteran", "master"]
+map_pages = [
+    "terror_from_beyond__map_asation_temple.webp",
+]
 
 [[boss.entities]]
 name = "Operator IX"
@@ -616,7 +629,7 @@ difficulties = ["veteran", "master"]
 
 [boss.timer.trigger]
 type = "damage_taken"
-abilities = [2998471288160256]
+abilities = [2998471288160256, 3010256678420480]
 
 [[boss.timer]]
 id = "op_ix_adds"
@@ -651,7 +664,7 @@ difficulties = ["veteran", "master"]
 
 [boss.timer.trigger]
 type = "ability_cast"
-abilities = [2959348431060992]
+abilities = [2959348431060992, 3010235203584000]
 
 [[boss.timer]]
 id = "op_ix_orange_deletion"
@@ -663,7 +676,7 @@ difficulties = ["veteran", "master"]
 
 [boss.timer.trigger]
 type = "ability_cast"
-abilities = [2959357020995584]
+abilities = [2959357020995584, 3010243793518592]
 
 [[boss.timer]]
 id = "op_ix_purple_deletion"
@@ -675,7 +688,7 @@ difficulties = ["veteran", "master"]
 
 [boss.timer.trigger]
 type = "ability_cast"
-abilities = [2959361315962880]
+abilities = [2959361315962880, 3010248088485888]
 
 [[boss.timer]]
 id = "op_ix_yellow_deletion"
@@ -687,7 +700,7 @@ difficulties = ["veteran", "master"]
 
 [boss.timer.trigger]
 type = "ability_cast"
-abilities = [2959369905897472]
+abilities = [2959369905897472, 3010252383453184]
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Boss 4: Kephess
@@ -695,8 +708,12 @@ abilities = [2959369905897472]
 
 [[boss]]
 id = "kephess_the_undying"
+parsely_slug = "kephess-the-undying"
 name = "Kephess"
 difficulties = ["story", "veteran", "master"]
+map_pages = [
+    "terror_from_beyond__map_asation_marsh.webp",
+]
 
 [[boss.entities]]
 name = "Kephess"
@@ -750,6 +767,9 @@ id = "overcharge_count"
 name = "Overcharges"
 increment_on = { type = "ability_cast", abilities = [
   3012687629910016,
+  2953674779262976,
+  3012691924877312,
+  3012696219844608,
 ], source = { selector = [
   "Kephess",
 ] } }
@@ -810,6 +830,9 @@ id = "kephess_targeted"
 name = "Targeted by Boss"
 trigger = { type = "effect_applied", effects = [
   3012687629910274,
+  2953674779263239,
+  3012691924877570,
+  3012696219844866,
 ], target = "local_player" }
 is_alert = true
 alert_text = "Targeted by boss!"
@@ -826,7 +849,7 @@ color = [195, 30, 222, 255]
 
 [boss.timer.trigger]
 type = "effect_applied"
-effects = [3012825068863746]
+effects = [3012825068863746, 3012833658798338]
 target = "local_player"
 
 # Nanites dropped alert (effect lost)
@@ -835,6 +858,7 @@ id = "kephess_nanites_alert"
 name = "Nanites"
 trigger = { type = "effect_removed", effects = [
   3012588845662464,
+  3012601730564367,
 ], target = "local_player" }
 is_alert = true
 alert_text = "Nanites dropped!"
@@ -853,7 +877,7 @@ difficulties = ["veteran", "master"]
 
 [boss.timer.trigger]
 type = "effect_applied"
-effects = [3012687629910282]
+effects = [3012687629910282, 3012696219844874]
 target = "local_player"
 
 
@@ -861,7 +885,7 @@ target = "local_player"
 [[boss.timer]]
 id = "kephess_laser_blast"
 name = "Laser Blast"
-trigger = { type = "ability_cast", abilities = [3012687629910016] }
+trigger = { type = "ability_cast", abilities = [3012687629910016, 2953674779262976, 3012691924877312, 3012696219844608] }
 source = { selector = ["Kephess"] }
 conditions = [
   { type = "counter_compare", counter_id = "overcharge_count", operator = "eq", value = 0 },
@@ -979,9 +1003,10 @@ difficulties = ["veteran", "master"]
 
 [[boss]]
 id = "the_terror_from_beyond"
+parsely_slug = "the-terror-from-beyond"
 name = "The Terror From Beyond"
 difficulties = ["story", "veteran", "master"]
-has_victory_trigger = true
+hold_combat_until_victory = true
 is_final_boss = true
 victory_trigger = { type = "any_of", conditions = [
   { type = "ability_cast", abilities = [
@@ -991,6 +1016,10 @@ victory_trigger = { type = "any_of", conditions = [
     "Terror (P2)",
   ] },
 ] }
+map_pages = [
+    "terror_from_beyond__map_asation_hypergate.webp",
+    "terror_from_beyond__map_asation_marsh.webp",
+]
 
 # ─── Phases ─────────────────────────────────────────────────────────────────────
 [[boss.phases]]
@@ -1025,7 +1054,7 @@ triggers_encounter = true
 # Phase 2 - triggers victory at ~4% HP but doesn't actually die
 [[boss.entities]]
 name = "Terror (P2)"
-ids = [3025233229381632, 2978340776443904, 302523752434898, 3025241819316224]
+ids = [3025233229381632, 2978340776443904, 3025237524348928, 3025241819316224]
 is_boss = true
 
 # -- HP markers
@@ -1070,7 +1099,7 @@ is_boss = false
 
 [[boss.entities]]
 name = "Hypergate Beacon"
-ids = [3025194574675968, 3025405028073472]
+ids = [3025194574675968, 3025203164610560]
 is_boss = false
 
 [[boss.entities]]
@@ -1624,6 +1653,7 @@ selector = ["Tunneling Tentacle"]
 #---------- Dreadful Entity
 [[boss]]
 id = "dreadful"
+parsely_slug = "dreadful-entity"
 name = "Dreadful Entity"
 difficulties = ["master"]
 is_optional_boss = true

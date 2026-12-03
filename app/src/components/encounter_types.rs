@@ -72,6 +72,9 @@ pub struct EncounterSummary {
     pub player_metrics: Vec<PlayerMetrics>,
     #[serde(default)]
     pub is_phase_start: bool,
+    /// ISO 8601 time the encounter's instance was first entered
+    #[serde(default)]
+    pub instance_entered: Option<String>,
     #[serde(default)]
     pub npc_names: Vec<String>,
     #[serde(default)]
@@ -102,6 +105,18 @@ pub struct ChallengeSummary {
     pub columns: String,
     #[serde(default)]
     pub color: Option<[u8; 4]>,
+    /// One entry per window, for per-occurrence challenges
+    #[serde(default)]
+    pub occurrences: Vec<ChallengeOccurrenceSummary>,
+}
+
+/// One window of a per-occurrence challenge (mirrors core's `ChallengeOccurrenceSummary`)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChallengeOccurrenceSummary {
+    pub duration_secs: f32,
+    pub total_value: i64,
+    pub per_second: Option<f32>,
+    pub by_player: Vec<ChallengePlayerSummary>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -117,17 +132,27 @@ pub struct ChallengePlayerSummary {
 // Helper Functions
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// Seconds a section has spent in its instance: from entering it to the end
+/// of its last encounter. None in the open world.
+pub fn time_in_instance(section: &[EncounterSummary]) -> Option<i64> {
+    use baras_types::history::iso_to_ms;
+    let entered = iso_to_ms(section.first()?.instance_entered.as_deref()?)?;
+    let end = section
+        .iter()
+        .filter_map(|e| e.end_time.as_deref().and_then(iso_to_ms))
+        .max()?;
+    (end > entered).then(|| (end - entered) / 1000)
+}
+
 /// Group encounters into sections by area (based on is_phase_start flag or area change)
-pub fn group_by_area(
-    encounters: &[EncounterSummary],
-) -> Vec<(String, Option<String>, Vec<&EncounterSummary>)> {
+pub fn group_by_area(encounters: &[EncounterSummary]) -> Vec<(String, Option<String>, Vec<&EncounterSummary>)> {
     let mut sections: Vec<(String, Option<String>, Vec<&EncounterSummary>)> = Vec::new();
 
     for enc in encounters.iter() {
         // Start new section if: phase start, no sections yet, or area/difficulty changed
         let area_changed = sections
             .last()
-            .map_or(false, |s| s.0 != enc.area_name || s.1 != enc.difficulty);
+            .is_some_and(|s| s.0 != enc.area_name || s.1 != enc.difficulty);
 
         if enc.is_phase_start || sections.is_empty() || area_changed {
             sections.push((enc.area_name.clone(), enc.difficulty.clone(), vec![enc]));

@@ -14,94 +14,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use baras_overlay::Overlay;
 use baras_types::{WEB_OVERLAY_PORT, WEB_OVERLAY_URL};
 use serde::Serialize;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Mutex as AsyncMutex, oneshot};
+use tokio::net::TcpListener;
+use tokio::sync::{Mutex as AsyncMutex, oneshot, watch};
 
-use crate::overlay::OverlayType;
+use crate::overlay::{MetricType, OverlayType};
+use crate::state::MutexExt;
 
-const OVERLAY_PAGE: &str = r#"<!doctype html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Baras Web Overlay</title>
-  <style>
-    html, body, #scene {
-      margin: 0;
-      width: 100%;
-      height: 100%;
-      overflow: hidden;
-      background: transparent;
-    }
-    #scene { position: relative; }
-    .overlay {
-      position: absolute;
-      pointer-events: none;
-      user-select: none;
-    }
-  </style>
-</head>
-<body>
-  <div id="scene"></div>
-  <script>
-    const scene = document.getElementById('scene');
-    const overlays = new Map();
-
-    function clearScene() {
-      for (const image of overlays.values()) image.remove();
-      overlays.clear();
-    }
-
-    async function refresh() {
-      try {
-        const response = await fetch('/scene', { cache: 'no-store' });
-        if (!response.ok) throw new Error('Web overlay unavailable');
-        const frames = await response.json();
-        const active = new Set();
-
-        for (const frame of frames) {
-          active.add(frame.id);
-          let image = overlays.get(frame.id);
-          if (!image) {
-            image = document.createElement('img');
-            image.className = 'overlay';
-            image.alt = '';
-            image.draggable = false;
-            overlays.set(frame.id, image);
-            scene.appendChild(image);
-          }
-
-          image.style.left = `${frame.x}px`;
-          image.style.top = `${frame.y}px`;
-          image.style.width = `${frame.width}px`;
-          image.style.height = `${frame.height}px`;
-
-          const revision = String(frame.revision);
-          if (image.dataset.revision !== revision) {
-            image.dataset.revision = revision;
-            image.src = `/frame/${frame.id}.png?v=${revision}`;
-          }
-        }
-
-        for (const [id, image] of overlays) {
-          if (!active.has(id)) {
-            image.remove();
-            overlays.delete(id);
-          }
-        }
-      } catch (_) {
-        clearScene();
-      }
-
-      window.setTimeout(refresh, 100);
-    }
-
-    refresh();
-  </script>
-</body>
-</html>
-"#;
+mod http;
 
 static CAPTURE_ENABLED: AtomicBool = AtomicBool::new(false);
 static FRAME_SEQUENCE: AtomicU64 = AtomicU64::new(1);
@@ -112,9 +31,7 @@ fn frame_cache() -> &'static Mutex<HashMap<String, CachedFrame>> {
 }
 
 fn lock_frames() -> std::sync::MutexGuard<'static, HashMap<String, CachedFrame>> {
-    frame_cache()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    frame_cache().locked()
 }
 
 struct CachedFrame {
@@ -138,7 +55,29 @@ struct SceneFrame {
     revision: u64,
 }
 
-/// Cache the pixels produced by a native overlay render.
+fn streams_to_obs(kind: OverlayType) -> bool {
+    use OverlayType::*;
+    match kind {
+        Metric(metric) => match metric {
+            MetricType::Dps
+            | MetricType::EDps
+            | MetricType::BossDps
+            | MetricType::Hps
+            | MetricType::EHps
+            | MetricType::Htps
+            | MetricType::Dtps
+            | MetricType::Tps
+            | MetricType::Apm
+            | MetricType::Interrupts
+            | MetricType::IncomingDamage => true,
+        },
+        Personal | Raid | BossHealth | Challenges | EffectsA | EffectsB | EffectsC | Cooldowns | CooldownsB
+        | DotTracker | CombatTime | OperationTimer | AbilityQueue | EnemyFrames | AbilityCast => true,
+        Notes | Alerts | TimersA | TimersB | PvpScorecard => false,
+    }
+}
+
+/// Cache a separate OBS render for a reviewed overlay type.
 pub fn capture_overlay<O: Overlay>(kind: OverlayType, overlay: &mut O) {
     if !CAPTURE_ENABLED.load(Ordering::Relaxed) {
         return;
@@ -153,7 +92,7 @@ pub fn capture_overlay<O: Overlay>(kind: OverlayType, overlay: &mut O) {
         .unwrap_or((0, 0));
 
     // Free-form encounter text can contain real names.
-    if matches!(kind, OverlayType::Notes | OverlayType::Alerts | OverlayType::TimersA | OverlayType::TimersB) {
+    if !streams_to_obs(kind) {
         remove_frame(kind);
         return;
     }
@@ -164,7 +103,10 @@ pub fn capture_overlay<O: Overlay>(kind: OverlayType, overlay: &mut O) {
     };
     let privacy_revision = baras_overlay::stream_privacy::revision();
     let rgba = baras_overlay::stream_privacy::render_private(|| {
-        overlay.frame_mut().window_mut().clear(baras_overlay::Color::from_rgba8(0, 0, 0, 0));
+        overlay
+            .frame_mut()
+            .window_mut()
+            .clear(baras_overlay::Color::from_rgba8(0, 0, 0, 0));
         overlay.render();
         overlay.frame_mut().window_mut().snapshot_rgba()
     });
@@ -199,11 +141,11 @@ fn clear_frames() {
     lock_frames().clear();
 }
 
-fn scene_json() -> Vec<u8> {
+fn scene_json(privacy_revision: u64) -> Vec<u8> {
     let frames = lock_frames();
     let mut scene: Vec<_> = frames
         .iter()
-        .filter(|(_, frame)| frame.privacy_revision == baras_overlay::stream_privacy::revision())
+        .filter(|(_, frame)| frame.privacy_revision == privacy_revision)
         .map(|(id, frame)| SceneFrame {
             id: id.clone(),
             x: frame.x,
@@ -214,7 +156,8 @@ fn scene_json() -> Vec<u8> {
         })
         .collect();
     scene.sort_unstable_by(|a, b| a.id.cmp(&b.id));
-    serde_json::to_vec(&scene).unwrap_or_else(|_| b"[]".to_vec())
+    serde_json::to_vec(&serde_json::json!({ "privacy_revision": privacy_revision, "frames": scene }))
+        .unwrap_or_default()
 }
 
 fn frame_png(id: &str) -> Option<Vec<u8>> {
@@ -227,12 +170,7 @@ fn frame_png(id: &str) -> Option<Vec<u8>> {
         if let Some(png) = &frame.png {
             return Some(png.clone());
         }
-        (
-            frame.revision,
-            frame.width,
-            frame.height,
-            frame.rgba.clone(),
-        )
+        (frame.revision, frame.width, frame.height, frame.rgba.clone())
     };
 
     let png = encode_png(width, height, rgba).ok()?;
@@ -247,7 +185,7 @@ fn frame_png(id: &str) -> Option<Vec<u8>> {
 
 /// tiny-skia stores premultiplied RGBA; PNG/browser input expects straight RGBA.
 fn encode_png(width: u32, height: u32, mut rgba: Vec<u8>) -> Result<Vec<u8>, String> {
-    for pixel in rgba.chunks_exact_mut(4) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         let alpha = pixel[3] as u32;
         if alpha > 0 && alpha < 255 {
             for channel in &mut pixel[..3] {
@@ -262,48 +200,101 @@ fn encode_png(width: u32, height: u32, mut rgba: Vec<u8>) -> Result<Vec<u8>, Str
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder.write_header().map_err(|error| error.to_string())?;
-        writer
-            .write_image_data(&rgba)
-            .map_err(|error| error.to_string())?;
+        writer.write_image_data(&rgba).map_err(|error| error.to_string())?;
     }
     Ok(output)
 }
 
 struct RunningServer {
     shutdown: oneshot::Sender<()>,
+    token: watch::Sender<Arc<str>>,
     task: tokio::task::JoinHandle<()>,
+}
+
+// The isolated debug build can be previewed alongside a running Privacy Edition.
+fn local_port() -> u16 {
+    if cfg!(debug_assertions) && baras_core::paths::is_overridden() {
+        47685
+    } else {
+        WEB_OVERLAY_PORT
+    }
+}
+
+fn local_url() -> String {
+    let port = local_port();
+    if port == WEB_OVERLAY_PORT {
+        WEB_OVERLAY_URL.to_owned()
+    } else {
+        format!("http://127.0.0.1:{port}/overlay")
+    }
 }
 
 #[derive(Clone, Default)]
 pub struct WebOverlayServer {
     running: Arc<AsyncMutex<Option<RunningServer>>>,
+    token: Arc<Mutex<Option<Arc<str>>>>,
 }
 
 impl WebOverlayServer {
+    fn access_token(&self) -> Result<Arc<str>, String> {
+        let mut token = self.token.locked();
+        if let Some(existing) = token.as_ref() {
+            return Ok(Arc::clone(existing));
+        }
+        let dir = baras_core::paths::config_dir().ok_or("Privacy profile directory unavailable")?;
+        let access_token =
+            http::load_token(&dir).map_err(|error| format!("Could not load OBS access token: {error}"))?;
+        *token = Some(Arc::clone(&access_token));
+        Ok(access_token)
+    }
+
+    pub fn access_url(&self) -> Result<String, String> {
+        Ok(format!("{}#{}", local_url(), self.access_token()?))
+    }
+
+    pub async fn rotate_access_url(&self) -> Result<String, String> {
+        let running = self.running.lock().await;
+        let mut cached = self.token.locked();
+        let directory = baras_core::paths::config_dir().ok_or("Privacy profile directory unavailable")?;
+        let new_token = http::store_new_token(&directory, true)
+            .map_err(|error| format!("Could not renew OBS access key: {error}"))?;
+        if let Some(server) = running.as_ref() {
+            server.token.send_replace(Arc::clone(&new_token));
+        }
+        let url = format!("{}#{}", local_url(), new_token);
+        *cached = Some(new_token);
+        Ok(url)
+    }
+
     pub async fn start(&self) -> Result<(), String> {
         let mut running = self.running.lock().await;
         if running.is_some() {
             return Ok(());
         }
 
-        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, WEB_OVERLAY_PORT));
-        let listener = TcpListener::bind(address).await.map_err(|error| {
-            format!("Could not start web overlay on {WEB_OVERLAY_URL}: {error}")
-        })?;
+        let token = self.access_token()?;
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, local_port()));
+        let url = local_url();
+        let listener = TcpListener::bind(address)
+            .await
+            .map_err(|error| format!("Could not start web overlay on {url}: {error}"))?;
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
 
         CAPTURE_ENABLED.store(true, Ordering::Relaxed);
-        let task = tokio::spawn(run_server(listener, shutdown_rx));
+        let (token, receiver) = watch::channel(token);
+        let task = tokio::spawn(http::run_server(listener, shutdown_rx, receiver));
         *running = Some(RunningServer {
             shutdown: shutdown_tx,
+            token,
             task,
         });
-        tracing::info!(url = WEB_OVERLAY_URL, "Web overlay server started");
+        tracing::info!(%url, "Web overlay server started");
         Ok(())
     }
 
     pub async fn stop(&self) {
-        let server = self.running.lock().await.take();
+        let mut running = self.running.lock().await;
+        let server = running.take();
         CAPTURE_ENABLED.store(false, Ordering::Relaxed);
         clear_frames();
 
@@ -315,101 +306,52 @@ impl WebOverlayServer {
     }
 }
 
-async fn run_server(listener: TcpListener, mut shutdown: oneshot::Receiver<()>) {
-    loop {
-        tokio::select! {
-            _ = &mut shutdown => break,
-            accepted = listener.accept() => {
-                match accepted {
-                    Ok((stream, _)) => {
-                        tokio::spawn(async move {
-                            if let Err(error) = handle_connection(stream).await {
-                                tracing::debug!(error = %error, "Web overlay connection closed");
-                            }
-                        });
-                    }
-                    Err(error) => {
-                        tracing::warn!(error = %error, "Web overlay accept failed");
-                    }
-                }
-            }
-        }
-    }
-}
-
-async fn handle_connection(mut stream: TcpStream) -> std::io::Result<()> {
-    let mut request = [0_u8; 4096];
-    let read = stream.read(&mut request).await?;
-    if read == 0 {
-        return Ok(());
-    }
-
-    let request = String::from_utf8_lossy(&request[..read]);
-    let mut request_parts = request
-        .lines()
-        .next()
-        .unwrap_or_default()
-        .split_whitespace();
-    let method = request_parts.next().unwrap_or_default();
-    let target = request_parts.next().unwrap_or_default();
-    let path = target.split('?').next().unwrap_or(target);
-
-    let (status, content_type, body) = if method != "GET" {
-        (
-            "405 Method Not Allowed",
-            "text/plain; charset=utf-8",
-            b"Method not allowed".to_vec(),
-        )
-    } else if matches!(path, "/" | "/overlay" | "/overlay/") {
-        (
-            "200 OK",
-            "text/html; charset=utf-8",
-            OVERLAY_PAGE.as_bytes().to_vec(),
-        )
-    } else if path == "/scene" {
-        ("200 OK", "application/json", scene_json())
-    } else if let Some(id) = path
-        .strip_prefix("/frame/")
-        .and_then(|value| value.strip_suffix(".png"))
-    {
-        match frame_png(id) {
-            Some(png) => ("200 OK", "image/png", png),
-            None => (
-                "404 Not Found",
-                "text/plain; charset=utf-8",
-                b"Frame not found".to_vec(),
-            ),
-        }
-    } else {
-        (
-            "404 Not Found",
-            "text/plain; charset=utf-8",
-            b"Not found".to_vec(),
-        )
-    };
-
-    let headers = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    stream.write_all(headers.as_bytes()).await?;
-    stream.write_all(&body).await?;
-    stream.shutdown().await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn png_encoder_preserves_transparency() {
-        let png = encode_png(1, 1, vec![0, 0, 0, 0]).expect("PNG should encode");
-        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    fn obs_excludes_notes_alerts_countdown_timers_and_unreviewed_scorecard() {
+        for kind in [
+            OverlayType::Notes,
+            OverlayType::Alerts,
+            OverlayType::TimersA,
+            OverlayType::TimersB,
+            OverlayType::PvpScorecard,
+        ] {
+            assert!(!streams_to_obs(kind));
+        }
+        assert!(streams_to_obs(OverlayType::Raid));
+        assert!(streams_to_obs(OverlayType::Metric(MetricType::Dps)));
     }
 
     #[test]
-    fn overlay_page_is_transparent() {
-        assert!(OVERLAY_PAGE.contains("background: transparent"));
-        assert!(OVERLAY_PAGE.contains("fetch('/scene'"));
+    fn stale_frames_are_excluded_from_the_scene_and_png_response() {
+        let id = "stale-test-frame";
+        lock_frames().insert(
+            id.into(),
+            CachedFrame {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+                revision: 1,
+                privacy_revision: baras_overlay::stream_privacy::revision().wrapping_sub(1),
+                rgba: vec![0; 4],
+                png: Some(vec![1]),
+            },
+        );
+
+        let scene = String::from_utf8(scene_json(baras_overlay::stream_privacy::revision())).unwrap();
+        let png = frame_png(id);
+        lock_frames().remove(id);
+        assert!(!scene.contains(id));
+        assert!(png.is_none());
+    }
+
+    #[test]
+    fn png_encoder_preserves_transparency() {
+        let png = encode_png(1, 1, vec![0, 0, 0, 0]).expect("PNG should encode");
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
     }
 }

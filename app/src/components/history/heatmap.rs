@@ -1,4 +1,5 @@
-//! Calendar heatmap: one cell per day over the last year, shaded by a level
+//! Calendar heatmap: one cell per day over the last year (or, paged back,
+//! one calendar year), shaded by a level
 //! and tinted by a tone class. Clicking a day (or a month label) selects a
 //! day range the caller filters on. `LogHeatmap` is the Log Management
 //! flavour (bytes logged, hardest content); PvP Statistics builds its own
@@ -14,8 +15,10 @@ use super::library::fmt_bytes;
 
 const DAY_MS: i64 = 86_400_000;
 const WEEKS: i64 = 53;
-const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+pub(super) const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+pub(super) const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 /// Inclusive `YYYY-MM-DD` bounds picked on the calendar
 pub type DayRange = (String, String);
@@ -27,6 +30,8 @@ pub struct DayStat {
     pub logs: u32,
     pub bytes: u64,
     pub kills: u32,
+    /// How many of the day's logs sit compressed in the archive
+    pub archived: u32,
     pub tags: Vec<ContentTag>,
 }
 
@@ -36,7 +41,7 @@ pub fn day_of(date: &str) -> Option<i64> {
 }
 
 /// Howard Hinnant's civil_from_days: (year, month, day)
-fn civil(day: i64) -> (i64, u32, u32) {
+pub(super) fn civil(day: i64) -> (i64, u32, u32) {
     let z = day + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
@@ -54,24 +59,34 @@ fn iso(day: i64) -> String {
 }
 
 /// Monday = 0 (1970-01-01 was a Thursday)
-fn weekday(day: i64) -> i64 {
+pub(super) fn weekday(day: i64) -> i64 {
     (day + 3).rem_euclid(7)
 }
 
-fn today() -> i64 {
+pub(super) fn today() -> i64 {
     let now = js_sys::Date::new_0();
-    day_of(&format!("{:04}-{:02}-{:02}", now.get_full_year(), now.get_month() + 1, now.get_date())).unwrap_or(0)
+    day_of(&format!(
+        "{:04}-{:02}-{:02}",
+        now.get_full_year(),
+        now.get_month() + 1,
+        now.get_date()
+    ))
+    .unwrap_or(0)
 }
 
-/// Per-day totals over every log, newest irrelevant: order is by day
-pub fn day_stats(rows: &[LibraryRow]) -> Vec<DayStat> {
+/// Per-day totals over `rows`, ordered by day
+pub fn day_stats<'a>(rows: impl Iterator<Item = &'a LibraryRow>) -> Vec<DayStat> {
     let mut days: HashMap<i64, DayStat> = HashMap::new();
     for r in rows {
         let Some(day) = day_of(&r.date) else { continue };
-        let s = days.entry(day).or_insert_with(|| DayStat { day, ..Default::default() });
+        let s = days.entry(day).or_insert_with(|| DayStat {
+            day,
+            ..Default::default()
+        });
         s.logs += 1;
         s.bytes += r.size;
         s.kills += r.kills;
+        s.archived += u32::from(r.status.is_archived());
         for t in &r.content {
             if !s.tags.contains(t) {
                 s.tags.push(*t);
@@ -103,7 +118,8 @@ fn tone(tags: &[ContentTag]) -> &'static str {
 
 /// Does a `YYYY-MM-DD HH:MM` stamp fall inside the picked range?
 pub fn in_range(date: &str, range: &DayRange) -> bool {
-    date.get(..10).is_some_and(|d| d >= range.0.as_str() && d <= range.1.as_str())
+    date.get(..10)
+        .is_some_and(|d| d >= range.0.as_str() && d <= range.1.as_str())
 }
 
 /// One rendered day: `level` 1–4 picks the shade, `tone` the hue class
@@ -113,6 +129,8 @@ pub struct HeatDay {
     pub day: i64,
     pub level: u8,
     pub tone: &'static str,
+    /// Extra class drawn over the shade (`archived`, `part-archived`); empty for none
+    pub mark: &'static str,
     pub title: String,
 }
 
@@ -133,19 +151,37 @@ pub fn LogHeatmap(days: Vec<DayStat>, selected: Signal<Option<DayRange>>) -> Ele
                 day: s.day,
                 level: level(s.bytes as f64, max_bytes),
                 tone: tone(&s.tags),
+                mark: match s.archived {
+                    0 => "",
+                    n if n == s.logs => "archived",
+                    _ => "part-archived",
+                },
                 title: format!(
-                    "{} log{} · {}{}{}",
+                    "{} log{}{} · {}{}{}",
                     s.logs,
                     if s.logs == 1 { "" } else { "s" },
+                    match s.archived {
+                        0 => String::new(),
+                        n if n == s.logs => " (archived)".to_string(),
+                        n => format!(" ({n} archived)"),
+                    },
                     fmt_bytes(s.bytes),
-                    if s.kills > 0 { format!(" · {} kills", s.kills) } else { String::new() },
-                    if tags.is_empty() { String::new() } else { format!("\n{}", tags.join(", ")) }
+                    if s.kills > 0 {
+                        format!(" · {} kills", s.kills)
+                    } else {
+                        String::new()
+                    },
+                    if tags.is_empty() {
+                        String::new()
+                    } else {
+                        format!("\n{}", tags.join(", "))
+                    }
                 ),
             }
         })
         .collect();
     rsx! {
-        Heatmap { days: cells, selected, title: "Logging activity", hint: "Click a day or month to filter the table", legend: "pvp" }
+        Heatmap { days: cells, selected, title: "Logging activity", hint: "Click a day or month to filter the table", legend: "pvp", archive_legend: true }
     }
 }
 
@@ -157,19 +193,48 @@ pub fn Heatmap(
     hint: &'static str,
     /// Tone class the legend swatches use
     legend: &'static str,
+    /// Explain the archived marks (Log Management only)
+    #[props(default)]
+    archive_legend: bool,
 ) -> Element {
     let by_day: HashMap<i64, &HeatDay> = days.iter().map(|s| (s.day, s)).collect();
-    // Window: the last 53 weeks, columns starting on a Monday
-    let end = today();
-    let start = end - weekday(end) - 7 * (WEEKS - 1);
-    let columns = WEEKS as usize;
+    // None: the last 53 weeks; Some(year): that calendar year
+    let mut year = use_signal(|| None::<i64>);
+    let now = today();
+    let this_year = civil(now).0;
+    let shown_year = *year.read();
+    let (first_day, end) = match shown_year {
+        Some(y) => (
+            day_of(&format!("{y:04}-01-01")).unwrap_or(now),
+            day_of(&format!("{y:04}-12-31")).unwrap_or(now).min(now),
+        ),
+        None => (now - weekday(now) - 7 * (WEEKS - 1), now),
+    };
+    // Columns start on the Monday of the first day's week
+    let start = first_day - weekday(first_day);
+    let columns = ((end - start) / 7 + 1) as usize;
     let range = selected.read().clone();
+    // Paging appears once there is data before the window; a year past the
+    // last full one goes back to the rolling window
+    let earliest = days.iter().map(|d| d.day).min();
+    let can_back = earliest.is_some_and(|e| e < first_day);
+    let back = move |_| {
+        let y = year().map_or(this_year - 1, |y| y - 1);
+        year.set(Some(y));
+    };
+    let forward = move |_| {
+        let y = year().map(|y| y + 1).filter(|y| *y < this_year);
+        year.set(y);
+    };
 
     // Month label on the first column whose week holds the 1st
     let months: Vec<(usize, &str)> = (0..columns)
         .filter_map(|col| {
             let monday = start + col as i64 * 7;
-            (0..7).map(|i| monday + i).find(|d| civil(*d).2 == 1).map(|d| (col, MONTHS[(civil(d).1 - 1) as usize]))
+            (0..7)
+                .map(|i| monday + i)
+                .find(|d| civil(*d).2 == 1)
+                .map(|d| (col, MONTHS[(civil(d).1 - 1) as usize]))
         })
         .collect();
 
@@ -178,10 +243,32 @@ pub fn Heatmap(
             div { class: "log-heatmap-head",
                 span { class: "log-heatmap-title", i { class: "fa-solid fa-calendar-days" } " {title}" }
                 if !hint.is_empty() { span { class: "hint", "{hint}" } }
+                if can_back || shown_year.is_some() {
+                    span { class: "log-heatmap-years",
+                        button { class: "btn btn-xs btn-ghost", title: "Previous year", disabled: !can_back, onclick: back,
+                            i { class: "fa-solid fa-chevron-left" }
+                        }
+                        span { if let Some(y) = shown_year { "{y}" } else { "Last 12 months" } }
+                        button { class: "btn btn-xs btn-ghost", title: "Next year", disabled: shown_year.is_none(), onclick: forward,
+                            i { class: "fa-solid fa-chevron-right" }
+                        }
+                    }
+                }
                 div { class: "log-heatmap-legend",
+                    if archive_legend {
+                        span { class: "heatmap-cell {legend} l3 archived" }
+                        span { "Archived" }
+                        span { class: "heatmap-cell {legend} l3 part-archived" }
+                        span { class: "legend-gap", "Partly" }
+                    }
                     span { "Less" }
                     for lvl in 1..=4 { span { class: "heatmap-cell {legend} l{lvl}" } }
-                    span { "More" }
+                    span { class: "legend-gap", "More" }
+                    // The hue is the day's hardest content (`tone`)
+                    for (tone, label) in [("nim", "Master"), ("hm", "Veteran"), ("sm", "Story"), ("pvp", "PvP"), ("wb", "World boss"), ("misc", "Other")] {
+                        span { class: "heatmap-cell {tone} l3" }
+                        span { "{label}" }
+                    }
                 }
             }
             div { class: "log-heatmap-months", style: "grid-template-columns: repeat({columns}, minmax(0, 1fr))",
@@ -227,7 +314,7 @@ pub fn Heatmap(
                                 let future = day > end;
                                 let picked = range.as_ref().is_some_and(|r| date >= r.0 && date <= r.1);
                                 let class = match cell {
-                                    Some(c) => format!("heatmap-cell {} l{}{}", c.tone, c.level, if picked { " picked" } else { "" }),
+                                    Some(c) => format!("heatmap-cell {} l{} {}{}", c.tone, c.level, c.mark, if picked { " picked" } else { "" }),
                                     None if future => "heatmap-cell future".to_string(),
                                     None => format!("heatmap-cell l0{}", if picked { " picked" } else { "" }),
                                 };

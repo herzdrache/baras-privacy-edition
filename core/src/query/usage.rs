@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::game_data::effect_id;
+use crate::game_data::{effect_id, is_defensive_ability};
 
 impl EncounterQuery<'_> {
     /// Query ability usage statistics for a single player.
@@ -20,7 +20,7 @@ impl EncounterQuery<'_> {
     ) -> Result<Vec<AbilityUsageRow>, String> {
         let mut conditions = vec![
             format!("effect_id = {}", effect_id::ABILITYACTIVATE),
-            format!("source_name = '{}'", sql_escape(source_name)),
+            "source_name = $1".to_string(),
         ];
         if let Some(tr) = time_range {
             conditions.push(tr.sql_filter());
@@ -33,7 +33,9 @@ impl EncounterQuery<'_> {
             conditions.join(" AND ")
         );
 
-        let batches = self.sql(&sql).await?;
+        let batches = self
+            .sql_params(&sql, vec![ScalarValue::Utf8(Some(source_name.into()))])
+            .await?;
 
         // Collect all rows grouped by ability_id, preserving time order.
         // BTreeMap gives us deterministic iteration order by ability_id.
@@ -61,12 +63,11 @@ impl EncounterQuery<'_> {
             let first_cast_secs = timestamps.first().copied().unwrap_or(0.0);
             let last_cast_secs = timestamps.last().copied().unwrap_or(0.0);
 
-            let (avg_time_between, median_time_between, min_time_between, max_time_between) =
-                if cast_count >= 2 {
-                    compute_inter_cast_stats(&timestamps)
-                } else {
-                    (0.0, 0.0, 0.0, 0.0)
-                };
+            let (avg_time_between, median_time_between, min_time_between, max_time_between) = if cast_count >= 2 {
+                compute_inter_cast_stats(&timestamps)
+            } else {
+                (0.0, 0.0, 0.0, 0.0)
+            };
 
             results.push(AbilityUsageRow {
                 ability_name,
@@ -79,6 +80,7 @@ impl EncounterQuery<'_> {
                 min_time_between,
                 max_time_between,
                 timestamps,
+                is_defensive: is_defensive_ability(ability_id),
             });
         }
 
@@ -91,10 +93,7 @@ impl EncounterQuery<'_> {
 /// Assumes `timestamps` has at least 2 elements and is sorted ascending.
 /// Returns (avg, median, min, max) of the deltas between consecutive casts.
 fn compute_inter_cast_stats(timestamps: &[f32]) -> (f32, f32, f32, f32) {
-    let mut deltas: Vec<f32> = timestamps
-        .windows(2)
-        .map(|w| w[1] - w[0])
-        .collect();
+    let mut deltas: Vec<f32> = timestamps.windows(2).map(|w| w[1] - w[0]).collect();
 
     if deltas.is_empty() {
         return (0.0, 0.0, 0.0, 0.0);
@@ -109,7 +108,7 @@ fn compute_inter_cast_stats(timestamps: &[f32]) -> (f32, f32, f32, f32) {
     let min = deltas.first().copied().unwrap_or(0.0);
     let max = deltas.last().copied().unwrap_or(0.0);
 
-    let median = if deltas.len() % 2 == 0 {
+    let median = if deltas.len().is_multiple_of(2) {
         let mid = deltas.len() / 2;
         (deltas[mid - 1] + deltas[mid]) / 2.0
     } else {

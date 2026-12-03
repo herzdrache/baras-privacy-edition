@@ -1,18 +1,19 @@
-//! Operations sub-tab: a rail of runs (one log, one area, one difficulty,
-//! split after the final boss) and the selected run's recap.
+//! Operations sub-tab: a rail of areas, the clears summary with the newest
+//! runs, the selected area's run table, and the recap of a picked run.
 
 use dioxus::prelude::*;
 
 use baras_types::history::{BackfillEvent, PullFilter, RunSummary};
 
 use super::Backfill;
-use super::scroll::{PAGE, save_scroll, use_restore_scroll};
+use super::clears::{ClearsTable, summarize, tier_of};
+use super::run_detail::RunDetailView;
+use super::run_table::RunTable;
+use super::scroll::{save_scroll, use_restore_scroll};
 use super::toolbar::HistoryToolbar;
-use super::run_detail::{RunDetailView, fmt_secs};
 use crate::api;
 use crate::components::toggle_switch::ToggleSwitch;
 use crate::components::{ToastSeverity, use_toast};
-use crate::components::class_icons::{get_class_icon, get_role_icon};
 use crate::types::UiSessionState;
 
 const OPS_RAIL: &str = "hist-ops-rail";
@@ -24,15 +25,17 @@ pub struct OperationsProps {
     pub state: Signal<UiSessionState>,
     pub filter: Signal<PullFilter>,
     pub backfill: Backfill,
+    /// The panel's scan bar, placed under this page's own view switch
+    pub scan_bar: Element,
 }
 
 /// Rail key: (filename, first pull start_ms)
-type RunKey = (String, i64);
+pub(super) type RunKey = (String, i64);
 
-/// Runs listed under "Recent" at the top of the rail
-const RECENT: usize = 6;
+/// Runs listed under "Recent runs", and how many more "Show more" adds
+const RECENT: usize = 20;
 
-fn key_of(r: &RunSummary) -> RunKey {
+pub(super) fn key_of(r: &RunSummary) -> RunKey {
     (r.filename.clone(), r.start_ms)
 }
 
@@ -47,9 +50,9 @@ pub(super) fn tier_class(tier: &str) -> &'static str {
 }
 
 /// "Master 8" / "8-man" when the tier is unknown
-pub(super) fn tier_label(r: &RunSummary) -> String {
-    match (r.tier.as_str(), r.group_size) {
-        ("", 0) => r.difficulty.clone(),
+pub(super) fn tier_label(tier: &str, size: u8, raw: &str) -> String {
+    match (tier, size) {
+        ("", 0) => raw.to_string(),
         ("", n) => format!("{n}-man"),
         (t, 0) => t.to_string(),
         (t, n) => format!("{t} {n}"),
@@ -82,87 +85,21 @@ fn effective(selected: Option<RunKey>, runs: &[&RunSummary]) -> Option<RunKey> {
     selected.filter(|k| runs.iter().any(|r| key_of(r) == *k))
 }
 
-/// One run in the rail; `show_operation` names the operation (Recent list)
-#[component]
-fn RunItem(run: RunSummary, selected: bool, on_pick: EventHandler<RunKey>, #[props(default)] show_operation: bool) -> Element {
-    let r = &run;
-    let key = key_of(r);
-    let date = r.started.get(..10).unwrap_or(&r.started);
-    rsx! {
-        div {
-            class: if selected { "sidebar-encounter-item run-item selected" } else { "sidebar-encounter-item run-item" },
-            onclick: move |_| on_pick.call(key.clone()),
-            if show_operation {
-                div { class: "run-item-op", "{r.operation}" }
-            }
-            div { class: "encounter-main",
-                span { class: "encounter-name run-who",
-                    if let Some(icon) = r.role_icon.as_deref().and_then(get_role_icon) {
-                        img { class: "role-icon", src: *icon, alt: "" }
-                    }
-                    if let Some(icon) = r.discipline_icon.as_deref().and_then(get_class_icon) {
-                        img { class: "discipline-icon", src: *icon, alt: "" }
-                    }
-                    span { title: "{r.discipline.clone().unwrap_or_default()}", "{r.character}" }
-                }
-                span { class: "{tier_class(&r.tier)}", {tier_label(r)} }
-            }
-            div { class: "run-item-meta",
-                span { "{date}" }
-                span { "·" }
-                span {
-                    class: if r.timer.achieved == Some(true) { "run-time ok" } else { "run-time" },
-                    title: if r.cleared { "Time to the final kill" } else { "Time to the last pull" },
-                    {fmt_secs(r.timer.elapsed_secs)}
-                }
-                // Outcome sits at the right edge, under the tier badge. A full
-                // clear replaces the kill count; partial runs show how far they got
-                span { class: "run-outcome",
-                    if r.hidden {
-                        span { class: "run-badge", title: "Hidden run", i { class: "fa-solid fa-eye-slash" } }
-                    }
-                    // A missed timer shows nothing; only the achievement is worth a badge
-                    if r.timer.achieved == Some(true) {
-                        span { class: "run-badge timer-ok", title: "Timed run achieved", i { class: "fa-solid fa-stopwatch" } }
-                    }
-                    if r.cleared {
-                        span { class: "run-badge cleared", title: "Final boss killed", i { class: "fa-solid fa-check" } " Clear" }
-                    } else {
-                        span { class: "run-badge", title: "kills / bosses",
-                            if r.bosses_total > 0 { "{r.kills}/{r.bosses_total}" } else { "{r.kills} kills" }
-                        }
-                    }
-                }
-            }
-            if !r.tags.is_empty() {
-                div { class: "run-item-meta",
-                    for t in r.tags.iter() {
-                        span { class: "run-tag small", "{t}" }
-                    }
-                }
-            }
-        }
-    }
-}
-
 #[component]
 pub fn OperationsTab(props: OperationsProps) -> Element {
     let mut filter = props.filter;
     let mut toast = use_toast();
     let mut selected = use_signal(|| props.state.read().history.selected_run.clone());
     let mut search = use_signal(|| props.state.read().history.run_search.clone());
-    // Operations the user has opened in the rail (collapsed by default, like the Overview tree)
-    let mut expanded = use_signal(|| props.state.read().history.run_expanded.clone());
-    // Operations whose every run is listed; others show the newest PAGE
-    let mut unfolded = use_signal(std::collections::HashSet::<String>::new);
-    // The newest runs across every operation, open by default
-    let mut recent_open = use_signal(|| true);
+    // The area whose run table fills the main pane while no run is open
+    let mut area = use_signal(|| props.state.read().history.run_area.clone());
+    let mut recent = use_signal(|| RECENT);
     let mut state = props.state;
     use_effect(move || {
         let mut s = state.write();
         s.history.selected_run = selected.read().clone();
         s.history.run_search = search.read().clone();
-        s.history.run_expanded = expanded.read().clone();
+        s.history.run_area = area.read().clone();
     });
 
     let mut list = use_resource(move || {
@@ -188,7 +125,27 @@ pub fn OperationsTab(props: OperationsProps) -> Element {
     let tags: &[String] = list_read.as_ref().map(|l| l.tags.as_slice()).unwrap_or(&[]);
     let query = search.read().to_lowercase();
     let visible: Vec<&RunSummary> = runs.iter().filter(|r| run_hit(r, &query)).collect();
+    let clears = summarize(&visible);
     let current = effective(selected.read().clone(), &visible);
+    // Keys the recap, so its sort, unsaved tag text and unfolded bosses
+    // start fresh for each run
+    let current_key = current.as_ref().map(|(f, ms)| format!("{f}:{ms}")).unwrap_or_default();
+    let current_tier = current
+        .as_ref()
+        .and_then(|k| visible.iter().find(|r| key_of(r) == *k))
+        .and_then(|r| tier_of(&clears, r))
+        .cloned();
+    // Where "back" leads: the open run's own area
+    let current_area = current
+        .as_ref()
+        .and_then(|k| visible.iter().find(|r| key_of(r) == *k))
+        .map(|r| r.operation.clone());
+    let open_area = area.read().clone();
+    let area_runs: Vec<RunSummary> = visible
+        .iter()
+        .filter(|r| Some(&r.operation) == open_area.as_ref())
+        .map(|r| (*r).clone())
+        .collect();
 
     // Reads signals, not render values, so it re-runs on selection and refresh
     let mut detail = use_resource(move || {
@@ -203,19 +160,43 @@ pub fn OperationsTab(props: OperationsProps) -> Element {
         }
     });
     let known_tags = tags.to_vec();
+    // The clears summary fills the main pane while no area or run is open
+    let summary_open = current_area.is_none() && (open_area.is_none() || area_runs.is_empty());
     // Operations / Flashpoints, each split by operation
     let groups: Vec<(usize, Vec<(&str, Vec<&RunSummary>)>)> = (0..super::CONTENT_GROUPS.len())
         .map(|g| {
-            let in_group: Vec<&RunSummary> = visible.iter().copied().filter(|r| super::content_group(!r.is_flashpoint, r.is_flashpoint) == g).collect();
+            let in_group: Vec<&RunSummary> = visible
+                .iter()
+                .copied()
+                .filter(|r| super::content_group(!r.is_flashpoint, r.is_flashpoint) == g)
+                .collect();
             (g, group_by_operation(&in_group))
         })
         .filter(|(_, ops)| !ops.is_empty())
         .collect();
     let closed_groups = use_signal(std::collections::HashSet::<usize>::new);
-    use_restore_scroll(&[OPS_RAIL, OPS_MAIN], !loading && (current.is_none() || detail.read().is_some()));
+    use_restore_scroll(
+        &[OPS_RAIL, OPS_MAIN],
+        !loading && (current.is_none() || detail.read().is_some()),
+    );
 
     let collapsed = props.state.read().history.sidebar_collapsed;
     rsx! {
+        super::StatsViews { state: props.state,
+            if !visible.is_empty() {
+                button {
+                    class: if summary_open { "btn btn-sm active" } else { "btn btn-sm" },
+                    title: "Clears per operation and the newest runs",
+                    onclick: move |_| {
+                        area.set(None);
+                        selected.set(None);
+                    },
+                    i { class: "fa-solid fa-table-list" }
+                    " Clears Summary"
+                }
+            }
+        }
+        {props.scan_bar}
         div { class: "pull-history-body",
             aside { class: if collapsed { "explorer-sidebar collapsed" } else { "explorer-sidebar" },
                 super::SidebarHeader { state: props.state, icon: "fa-solid fa-dungeon", title: "Runs" }
@@ -230,11 +211,10 @@ pub fn OperationsTab(props: OperationsProps) -> Element {
                                 filter.write().flashpoints = checked;
                                 // Remembered across restarts, like "Bosses Only"
                                 spawn(async move {
-                                    if let Some(mut cfg) = api::get_config().await {
+                                    if let Err(err) = api::patch_config(|cfg| {
                                         cfg.raid_summaries_include_flashpoints = checked;
-                                        if let Err(err) = api::update_config(&cfg).await {
-                                            toast.show(format!("Failed to save settings: {err}"), ToastSeverity::Normal);
-                                        }
+                                    }).await {
+                                        toast.show(format!("Failed to save settings: {err}"), ToastSeverity::Normal);
                                     }
                                 });
                             },
@@ -257,23 +237,6 @@ pub fn OperationsTab(props: OperationsProps) -> Element {
                                 p { class: "hint", "Widen the filters, or re-scan your logs from the Logs tab." }
                             }
                         }
-                        if !visible.is_empty() && query.is_empty() {
-                            {
-                                let chevron = if *recent_open.read() { "fa-chevron-down" } else { "fa-chevron-right" };
-                                rsx! {
-                                    div { class: "sidebar-section-header run-recent-header", onclick: move |_| recent_open.toggle(),
-                                        i { class: "fa-solid {chevron} collapse-icon" }
-                                        span { class: "section-area", i { class: "fa-solid fa-clock-rotate-left" } " Recent" }
-                                        span { class: "section-count", "{visible.len().min(RECENT)}" }
-                                    }
-                                    if *recent_open.read() {
-                                        for r in visible.iter().take(RECENT) {
-                                            RunItem { run: (*r).clone(), selected: current.as_ref() == Some(&key_of(r)), on_pick: move |k| selected.set(Some(k)), show_operation: true }
-                                        }
-                                    }
-                                }
-                            }
-                        }
                         for (g, ops) in groups.iter() {
                             super::ContentGroupHeader { group: *g, count: ops.iter().map(|(_, runs)| runs.len()).sum::<usize>(), closed: closed_groups }
                             // A search opens every group so hits are visible
@@ -282,34 +245,18 @@ pub fn OperationsTab(props: OperationsProps) -> Element {
                                     for (op, group) in ops.iter() {
                                         {
                                             let op_key = op.to_string();
-                                            // A search opens every group so hits are visible
-                                            let is_collapsed = query.is_empty() && !expanded.read().contains(*op);
-                                            let chevron = if is_collapsed { "fa-chevron-right" } else { "fa-chevron-down" };
-                                            let cap = if unfolded.read().contains(*op) { group.len() } else { group.len().min(PAGE) };
-                                            let unfold_key = op.to_string();
+                                            // The open run's area stays marked so the way back is visible
+                                            let active = current_area.as_deref().or(open_area.as_deref()) == Some(*op);
                                             rsx! {
                                                 div {
-                                                    class: "sidebar-section-header",
+                                                    class: if active { "sidebar-encounter-item run-area selected" } else { "sidebar-encounter-item run-area" },
                                                     onclick: move |_| {
-                                                        let mut set = expanded.write();
-                                                        if !set.remove(&op_key) {
-                                                            set.insert(op_key.clone());
-                                                        }
+                                                        area.set(Some(op_key.clone()));
+                                                        selected.set(None);
                                                     },
-                                                    i { class: "fa-solid {chevron} collapse-icon" }
-                                                    span { class: "section-area", "{op}" }
-                                                    span { class: "section-count", "{group.len()}" }
-                                                }
-                                                if !is_collapsed {
-                                                    for r in group[..cap].iter() {
-                                                        RunItem { run: (*r).clone(), selected: current.as_ref() == Some(&key_of(r)), on_pick: move |k| selected.set(Some(k)) }
-                                                    }
-                                                    if cap < group.len() {
-                                                        div { class: "sidebar-encounter-item run-more",
-                                                            onclick: move |_| { unfolded.write().insert(unfold_key.clone()); },
-                                                            i { class: "fa-solid fa-angles-down" }
-                                                            " Show {group.len() - cap} more"
-                                                        }
+                                                    div { class: "encounter-main",
+                                                        span { class: "encounter-name", "{op}" }
+                                                        span { class: "section-count", "{group.len()}" }
                                                     }
                                                 }
                                             }
@@ -323,14 +270,81 @@ pub fn OperationsTab(props: OperationsProps) -> Element {
             }
 
             section { id: OPS_MAIN, class: "pull-history-main", onscroll: move |_| save_scroll(OPS_MAIN),
-                RunDetailView {
-                    detail,
-                    european: props.european,
-                    known_tags,
-                    on_change: move |_| {
-                        list.restart();
-                        detail.restart();
-                    },
+                if let Some(op) = current_area {
+                    div { class: "run-back",
+                        button {
+                            class: "btn btn-sm",
+                            title: "Back to the {op} runs",
+                            onclick: move |_| {
+                                area.set(Some(op.clone()));
+                                selected.set(None);
+                            },
+                            i { class: "fa-solid fa-chevron-left" }
+                            " Return to Table"
+                        }
+                    }
+                    {
+                        rsx! {
+                            RunDetailView {
+                                key: "{current_key}",
+                                detail,
+                                european: props.european,
+                                known_tags,
+                                tier: current_tier,
+                                on_change: move |_| {
+                                    list.restart();
+                                    detail.restart();
+                                },
+                            }
+                        }
+                    }
+                } else if let Some(op) = open_area.filter(|_| !area_runs.is_empty()) {
+                    div { class: "run-back",
+                        button {
+                            class: "btn btn-sm",
+                            title: "Back to the clears summary",
+                            onclick: move |_| area.set(None),
+                            i { class: "fa-solid fa-chevron-left" }
+                            " Return to Summary"
+                        }
+                    }
+                    RunTable {
+                        operation: op,
+                        runs: area_runs,
+                        clears: clears.clone(),
+                        on_pick: move |k| selected.set(Some(k)),
+                    }
+                } else if !visible.is_empty() {
+                    div { class: "clears-dash",
+                        div { class: "clears-col",
+                            ClearsTable {
+                                rows: clears.clone(),
+                                on_area: move |op| area.set(Some(op)),
+                                on_pick: move |k| selected.set(Some(k)),
+                            }
+                        }
+                        div { class: "clears-col",
+                            RunTable {
+                                operation: "Recent runs",
+                                runs: visible.iter().take(recent()).map(|r| (*r).clone()).collect::<Vec<_>>(),
+                                clears,
+                                show_operation: true,
+                                on_pick: move |k| selected.set(Some(k)),
+                            }
+                            if visible.len() > recent() {
+                                button {
+                                    class: "btn btn-sm clears-more",
+                                    onclick: move |_| recent += RECENT,
+                                    i { class: "fa-solid fa-chevron-down" }
+                                    " Show more ({visible.len() - recent()} left)"
+                                }
+                            }
+                        }
+                    }
+                } else if !loading {
+                    div { class: "sidebar-empty",
+                        p { "No runs under these filters" }
+                    }
                 }
             }
         }

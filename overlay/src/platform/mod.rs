@@ -7,28 +7,78 @@ pub const MIN_OVERLAY_SIZE: u32 = 50;
 pub const MAX_OVERLAY_WIDTH: u32 = 2560;
 pub const MAX_OVERLAY_HEIGHT: u32 = 2048;
 pub const RESIZE_CORNER_SIZE: i32 = 20;
+/// Width of the band along the right and bottom edges that resizes one axis
+pub const RESIZE_EDGE_SIZE: i32 = 8;
 pub const SNAP_GRID_SIZE: i32 = 10;
 
-/// Snap a value to the nearest grid point; identity when snapping is off.
-#[inline]
-pub fn snap_to_grid(value: i32, snap: bool) -> i32 {
-    if snap {
-        ((value + SNAP_GRID_SIZE / 2) / SNAP_GRID_SIZE) * SNAP_GRID_SIZE
-    } else {
-        value
+/// Whether a window-local point (top-left origin) lies in the half-open interactive region
+pub fn region_contains(region: Option<(i32, i32, u32, u32)>, x: f64, y: f64) -> bool {
+    region.is_some_and(|(rx, ry, rw, rh)| {
+        x >= rx as f64 && x < rx as f64 + rw as f64 && y >= ry as f64 && y < ry as f64 + rh as f64
+    })
+}
+
+/// The edges a press grabs to resize. The bottom-right corner grabs both; the
+/// band along the right or bottom edge grabs that axis alone. Only these two
+/// edges resize, so the window's top-left never moves mid-resize.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct ResizeEdges {
+    pub right: bool,
+    pub bottom: bool,
+}
+
+impl ResizeEdges {
+    /// Hit-test a window-local point (top-left origin)
+    pub fn at(x: f64, y: f64, width: u32, height: u32) -> Self {
+        let (w, h) = (width as f64, height as f64);
+        let corner = RESIZE_CORNER_SIZE as f64;
+        if x > w - corner && y > h - corner {
+            return Self {
+                right: true,
+                bottom: true,
+            };
+        }
+        let edge = RESIZE_EDGE_SIZE as f64;
+        Self {
+            right: x > w - edge,
+            bottom: y > h - edge,
+        }
+    }
+
+    pub fn any(self) -> bool {
+        self.right || self.bottom
+    }
+
+    /// The cursor shown over these edges; plain outside move mode
+    pub fn cursor(self, drag_enabled: bool) -> ResizeCursor {
+        match (drag_enabled, self.right, self.bottom) {
+            (false, ..) | (true, false, false) => ResizeCursor::Default,
+            (true, true, false) => ResizeCursor::Horizontal,
+            (true, false, true) => ResizeCursor::Vertical,
+            (true, true, true) => ResizeCursor::Diagonal,
+        }
+    }
+
+    /// A pointer delta with the ungrabbed axis zeroed
+    pub fn mask<T: Default>(self, dx: T, dy: T) -> (T, T) {
+        (
+            if self.right { dx } else { T::default() },
+            if self.bottom { dy } else { T::default() },
+        )
     }
 }
 
-/// Snap a size (u32) to the nearest grid point; identity when snapping is off.
-#[inline]
-pub fn snap_size_to_grid(value: u32, snap: bool) -> u32 {
-    if snap {
-        let v = value as i32;
-        ((v + SNAP_GRID_SIZE / 2) / SNAP_GRID_SIZE * SNAP_GRID_SIZE) as u32
-    } else {
-        value
-    }
+/// Pointer shape over an overlay; each backend maps it to its native cursor
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum ResizeCursor {
+    #[default]
+    Default,
+    Horizontal,
+    Vertical,
+    Diagonal,
 }
+
+pub mod snap;
 
 #[cfg(all(unix, not(target_os = "macos")))]
 pub mod wayland;
@@ -64,10 +114,7 @@ pub struct MonitorInfo {
 impl MonitorInfo {
     /// Check if a point is within this monitor's bounds
     pub fn contains(&self, x: i32, y: i32) -> bool {
-        x >= self.x
-            && x < self.x + self.width as i32
-            && y >= self.y
-            && y < self.y + self.height as i32
+        x >= self.x && x < self.x + self.width as i32 && y >= self.y && y < self.y + self.height as i32
     }
 
     /// Check if a rectangle overlaps with this monitor
@@ -78,11 +125,6 @@ impl MonitorInfo {
         let mon_bottom = self.y + self.height as i32;
 
         x < mon_right && rect_right > self.x && y < mon_bottom && rect_bottom > self.y
-    }
-
-    /// Convert absolute screen coordinates to relative monitor coordinates
-    pub fn to_relative(&self, abs_x: i32, abs_y: i32) -> (i32, i32) {
-        (abs_x - self.x, abs_y - self.y)
     }
 
     /// Convert relative monitor coordinates to absolute screen coordinates
@@ -141,13 +183,7 @@ impl VirtualScreenBounds {
 
 /// Clamp a window position to the virtual screen (all monitors combined).
 /// This allows windows to be dragged freely across all connected monitors.
-pub fn clamp_to_virtual_screen(
-    x: i32,
-    y: i32,
-    width: u32,
-    height: u32,
-    monitors: &[MonitorInfo],
-) -> (i32, i32) {
+pub fn clamp_to_virtual_screen(x: i32, y: i32, width: u32, height: u32, monitors: &[MonitorInfo]) -> (i32, i32) {
     VirtualScreenBounds::from_monitors(monitors)
         .map(|bounds| bounds.clamp_position(x, y, width, height))
         .unwrap_or((x, y))
@@ -156,13 +192,7 @@ pub fn clamp_to_virtual_screen(
 /// Ensure an overlay position is visible on an actual monitor.
 /// If the overlay doesn't overlap any monitor (e.g. it landed in a dead zone
 /// between monitors of different sizes), move it to the nearest monitor edge.
-pub fn ensure_visible_on_monitor(
-    x: i32,
-    y: i32,
-    width: u32,
-    height: u32,
-    monitors: &[MonitorInfo],
-) -> (i32, i32) {
+pub fn ensure_visible_on_monitor(x: i32, y: i32, width: u32, height: u32, monitors: &[MonitorInfo]) -> (i32, i32) {
     if monitors.is_empty() {
         return (x, y);
     }
@@ -187,20 +217,20 @@ pub fn ensure_visible_on_monitor(
         })
         .unwrap();
 
-    let clamped_x = x.clamp(nearest.x, (nearest.x + nearest.width as i32 - width as i32).max(nearest.x));
-    let clamped_y = y.clamp(nearest.y, (nearest.y + nearest.height as i32 - height as i32).max(nearest.y));
+    let clamped_x = x.clamp(
+        nearest.x,
+        (nearest.x + nearest.width as i32 - width as i32).max(nearest.x),
+    );
+    let clamped_y = y.clamp(
+        nearest.y,
+        (nearest.y + nearest.height as i32 - height as i32).max(nearest.y),
+    );
     (clamped_x, clamped_y)
 }
 
 /// Find the monitor that contains the center of the given rectangle.
 /// Falls back to the monitor with the most overlap, then primary, then first.
-pub fn find_monitor_at(
-    x: i32,
-    y: i32,
-    width: u32,
-    height: u32,
-    monitors: &[MonitorInfo],
-) -> Option<&MonitorInfo> {
+pub fn find_monitor_at(x: i32, y: i32, width: u32, height: u32, monitors: &[MonitorInfo]) -> Option<&MonitorInfo> {
     if monitors.is_empty() {
         return None;
     }
@@ -340,10 +370,8 @@ pub trait OverlayPlatform: Sized {
     fn set_click_through(&mut self, enabled: bool);
 
     /// Route one overlay-local rectangle to click handling instead of click-through or dragging.
-    /// Unsupported platforms may ignore it.
-    fn set_interactive_region(&mut self, region: Option<(i32, i32, u32, u32)>) {
-        let _ = region;
-    }
+    /// No default: a wrapper that forgot to forward this silently dropped every stepper click.
+    fn set_interactive_region(&mut self, region: Option<(i32, i32, u32, u32)>);
 
     /// Enable or disable window dragging when interactive
     ///
@@ -360,6 +388,9 @@ pub trait OverlayPlatform: Sized {
     /// Returns the coordinates of the last click when drag is disabled.
     /// The click is consumed (subsequent calls return None until next click).
     fn take_pending_click(&mut self) -> Option<(f32, f32)>;
+
+    /// Whether a press that landed in the interactive region is still held down
+    fn is_region_press_held(&self) -> bool;
 
     /// Check if pointer is in the resize corner (for visual feedback)
     fn in_resize_corner(&self) -> bool;
@@ -458,18 +489,44 @@ pub fn get_all_monitors() -> Vec<MonitorInfo> {
 #[cfg(all(unix, not(target_os = "macos")))]
 mod linux {
     use super::*;
+    use std::sync::OnceLock;
 
-    /// Detect whether to use Wayland or X11 at runtime
-    fn use_wayland() -> bool {
-        std::env::var("WAYLAND_DISPLAY").is_ok()
+    #[derive(Debug, Clone, Copy)]
+    enum Backend {
+        LayerShell,
+        Xwayland,
+        X11,
     }
 
-    /// Get all monitors using the appropriate backend
+    /// Layer-shell wherever the compositor offers it. GNOME's Mutter does not, and
+    /// has no other way to place or raise a Wayland surface, so overlays go to its
+    /// Xwayland instead. Only a session that names its compositor in WAYLAND_DISPLAY
+    /// is probed: connecting consumes a handed-over WAYLAND_SOCKET, which would leave
+    /// the overlays' own connections with no compositor to reach.
+    fn backend() -> Backend {
+        static BACKEND: OnceLock<Backend> = OnceLock::new();
+        *BACKEND.get_or_init(|| {
+            let backend = if std::env::var_os("WAYLAND_DISPLAY").is_none() {
+                Backend::X11
+            } else if wayland::has_layer_shell() {
+                Backend::LayerShell
+            } else {
+                Backend::Xwayland
+            };
+            tracing::info!(
+                ?backend,
+                wayland_display = ?std::env::var_os("WAYLAND_DISPLAY"),
+                display = ?std::env::var_os("DISPLAY"),
+                "overlay window backend selected"
+            );
+            backend
+        })
+    }
+
     pub fn get_all_monitors() -> Vec<MonitorInfo> {
-        if use_wayland() {
-            wayland::get_all_monitors()
-        } else {
-            x11::get_all_monitors()
+        match backend() {
+            Backend::LayerShell => wayland::get_all_monitors(),
+            Backend::Xwayland | Backend::X11 => x11::get_all_monitors(),
         }
     }
 
@@ -481,10 +538,16 @@ mod linux {
 
     impl OverlayPlatform for LinuxOverlay {
         fn new(config: OverlayConfig) -> Result<Self, PlatformError> {
-            if use_wayland() {
-                wayland::WaylandOverlay::new(config).map(LinuxOverlay::Wayland)
-            } else {
-                x11::X11Overlay::new(config).map(LinuxOverlay::X11)
+            match backend() {
+                Backend::LayerShell => wayland::WaylandOverlay::new(config).map(LinuxOverlay::Wayland),
+                Backend::Xwayland => match x11::X11Overlay::new(config) {
+                    Ok(overlay) => Ok(LinuxOverlay::X11(overlay)),
+                    Err(PlatformError::ConnectionFailed(reason)) => Err(PlatformError::UnsupportedFeature(format!(
+                        "zwlr_layer_shell_v1, and no Xwayland to fall back to ({reason})"
+                    ))),
+                    Err(error) => Err(error),
+                },
+                Backend::X11 => x11::X11Overlay::new(config).map(LinuxOverlay::X11),
             }
         }
 
@@ -544,6 +607,13 @@ mod linux {
             }
         }
 
+        fn set_interactive_region(&mut self, region: Option<(i32, i32, u32, u32)>) {
+            match self {
+                Self::Wayland(w) => w.set_interactive_region(region),
+                Self::X11(x) => x.set_interactive_region(region),
+            }
+        }
+
         fn set_drag_enabled(&mut self, enabled: bool) {
             match self {
                 Self::Wayland(w) => w.set_drag_enabled(enabled),
@@ -562,6 +632,13 @@ mod linux {
             match self {
                 Self::Wayland(w) => w.take_pending_click(),
                 Self::X11(x) => x.take_pending_click(),
+            }
+        }
+
+        fn is_region_press_held(&self) -> bool {
+            match self {
+                Self::Wayland(w) => w.is_region_press_held(),
+                Self::X11(x) => x.is_region_press_held(),
             }
         }
 
@@ -624,10 +701,7 @@ mod linux {
 }
 
 /// Find a monitor by ID, or fall back to the primary monitor
-pub fn find_monitor_by_id<'a>(
-    monitors: &'a [MonitorInfo],
-    id: Option<&str>,
-) -> Option<&'a MonitorInfo> {
+pub fn find_monitor_by_id<'a>(monitors: &'a [MonitorInfo], id: Option<&str>) -> Option<&'a MonitorInfo> {
     if let Some(id) = id {
         // Try to find exact match
         if let Some(monitor) = monitors.iter().find(|m| m.id == id) {

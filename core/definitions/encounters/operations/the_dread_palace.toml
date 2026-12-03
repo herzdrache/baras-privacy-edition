@@ -6,14 +6,19 @@ area_type = "operation"
 
 [[boss]]
 id = "bestia"
+parsely_slug = "dread-master-bestia"
 area_type = "operation"
 name = "Dread Master Bestia"
+map_pages = [
+    "the_dread_palace__map_room1.webp",
+]
 
 [[boss.entities]]
 name = "Dread Master Bestia"
 ids = [3273941900591104, 3303581469900800, 3303585764868096, 3303590059835392]
 is_boss = true
 is_kill_target = true
+single_instance = true
 
 [[boss.entities.hp_markers]]
 hp_percent = 50.0
@@ -733,8 +738,12 @@ value = 0.0
 
 [[boss]]
 id = "tyrans"
+parsely_slug = "dread-master-tyrans"
 area_type = "operation"
 name = "Dread Master Tyrans"
+map_pages = [
+    "the_dread_palace__map_room4.webp",
+]
 
 [[boss.entities]]
 name = "Dread Master Tyrans"
@@ -1069,8 +1078,14 @@ match = "any_player"
 
 [[boss]]
 id = "calphayus"
+parsely_slug = "dread-master-calphayus"
 name = "Dread Master Calphayus"
 area_type = "operation"
+map_pages = [
+    "the_dread_palace__map_room2.webp",
+    "the_dread_palace__map_room6.webp",
+    "the_dread_palace__map_room7.webp",
+]
 
 [[boss.entities]]
 name = "Dread Master Calphayus (Past)"
@@ -1568,8 +1583,13 @@ target = "any"
 
 [[boss]]
 id = "raptus"
+parsely_slug = "dread-master-raptus"
 name = "Dread Master Raptus"
 area_type = "operation"
+map_pages = [
+    "the_dread_palace__map_room3.webp",
+    "the_dread_palace__map_room8.webp",
+]
 
 [[boss.entities]]
 name = "Dread Master Raptus"
@@ -2281,9 +2301,13 @@ phase_id = "raptus_challenges"
 
 [[boss]]
 id = "dread_council"
+parsely_slug = "dread-council"
 name = "Dread Council"
 area_type = "operation"
 is_final_boss = true
+map_pages = [
+    "the_dread_palace__map_room5.webp",
+]
 
 [[boss.entities]]
 name = "Dread Master Bestia"

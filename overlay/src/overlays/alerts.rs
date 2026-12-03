@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use baras_core::context::AlertsOverlayConfig;
 
+use super::samples::{SAMPLE_ICON_ID, rows_that_fit, sample_icon};
 use super::{Overlay, OverlayConfigUpdate, OverlayData};
 use crate::frame::OverlayFrame;
 use crate::platform::{OverlayConfig, PlatformError};
@@ -96,10 +97,22 @@ pub struct AlertsData {
 const BASE_WIDTH: f32 = 220.0;
 const BASE_HEIGHT: f32 = 120.0;
 
-/// Base layout values (at BASE_WIDTH x BASE_HEIGHT)
+/// Minimum row height at base size; rows grow with the font beyond it
 const BASE_LINE_HEIGHT: f32 = 16.0;
-const BASE_ENTRY_SPACING: f32 = 2.0;
-const BASE_PADDING: f32 = 6.0;
+/// Row height and gap between rows, as multiples of the font size
+const LINE_HEIGHT_FACTOR: f32 = 1.25;
+const ENTRY_SPACING_FACTOR: f32 = 0.35;
+
+fn sample_alerts(n: usize) -> Vec<AlertEntry> {
+    const COLORS: [[u8; 4]; 3] = [[255, 80, 80, 255], [255, 210, 50, 255], [255, 255, 255, 255]];
+    (0..n)
+        .map(|i| AlertEntry {
+            icon_ability_id: Some(SAMPLE_ICON_ID),
+            icon: Some(sample_icon()),
+            ..AlertEntry::new(format!("Alert {}", i + 1), COLORS[i % COLORS.len()], 3600.0)
+        })
+        .collect()
+}
 
 /// Alerts text overlay
 pub struct AlertsOverlay {
@@ -112,13 +125,8 @@ pub struct AlertsOverlay {
 
 impl AlertsOverlay {
     /// Create a new alerts overlay
-    pub fn new(
-        window_config: OverlayConfig,
-        config: AlertsOverlayConfig,
-        background_alpha: u8,
-    ) -> Result<Self, PlatformError> {
+    pub fn new(window_config: OverlayConfig, config: AlertsOverlayConfig) -> Result<Self, PlatformError> {
         let mut frame = OverlayFrame::new(window_config, BASE_WIDTH, BASE_HEIGHT)?;
-        frame.set_background_alpha(background_alpha);
         frame.set_label("Alerts");
 
         Ok(Self {
@@ -134,11 +142,6 @@ impl AlertsOverlay {
         self.config = config;
     }
 
-    /// Update background alpha
-    pub fn set_background_alpha(&mut self, alpha: u8) {
-        self.frame.set_background_alpha(alpha);
-    }
-
     /// Add new alerts (prepends to show newest first) and pre-cache icons.
     /// Alerts carrying an id replace the existing entry with that id in-place
     /// rather than stacking — used for live-updating countdown timers.
@@ -149,8 +152,7 @@ impl AlertsOverlay {
         for alert in &new_alerts {
             if let (Some(ability_id), Some(icon_arc)) = (alert.icon_ability_id, &alert.icon) {
                 let (src_w, src_h, ref src_data) = **icon_arc;
-                let _ = shared_scaled_icons()
-                    .get_or_scale(ability_id, icon_size, src_data, src_w, src_h);
+                let _ = shared_scaled_icons().get_or_scale(ability_id, icon_size, src_data, src_w, src_h);
             }
         }
 
@@ -180,114 +182,31 @@ impl AlertsOverlay {
         self.entries.retain(|e| !e.is_expired(fade_duration));
     }
 
-    /// Render a skeleton preview when in move mode
-    fn render_preview(&mut self) {
-        let padding = self.frame.scaled(BASE_PADDING);
-        let line_height = self.frame.scaled(BASE_LINE_HEIGHT);
-        let entry_spacing = self.frame.scaled(BASE_ENTRY_SPACING);
-        let font_size = self.frame.scaled(self.config.font_size as f32);
-        let icon_size = font_size;
-        let icon_gap = self.frame.scaled(4.0);
-
-        self.frame.begin_frame();
-
-        let previews: [(&str, [u8; 4]); 3] = [
-            ("Stack!", [255, 80, 80, 255]),
-            ("Move Away!", [255, 210, 50, 255]),
-            ("Spread Out", [255, 255, 255, 255]),
-        ];
-
-        let show_icons = self.config.show_icons;
-        let frame_width = self.frame.width() as f32;
-
-        let mut y = padding + font_size;
-
-        for (text, color) in &previews {
-            let shadow = colors::text_shadow();
-
-            // Center the icon+text group to match live render path.
-            let (text_width, _) = self.frame.measure_text_styled(text, font_size, true, false);
-            let group_width = if show_icons {
-                icon_size + icon_gap + text_width
-            } else {
-                text_width
-            };
-            let group_x = ((frame_width - group_width) / 2.0).max(padding);
-
-            let text_x = if show_icons {
-                let icon_y = y - icon_size + (icon_size - font_size) / 2.0;
-                self.frame.fill_rounded_rect(
-                    group_x,
-                    icon_y,
-                    icon_size,
-                    icon_size,
-                    2.0,
-                    colors::effect_icon_bg(),
-                );
-                self.frame.stroke_rounded_rect_dashed(
-                    group_x,
-                    icon_y,
-                    icon_size,
-                    icon_size,
-                    2.0,
-                    1.0,
-                    colors::preview_border(),
-                    3.0,
-                    2.0,
-                );
-                group_x + icon_size + icon_gap
-            } else {
-                group_x
-            };
-
-            self.frame.draw_text_styled(
-                text,
-                text_x + 1.0,
-                y + 1.0,
-                font_size,
-                shadow,
-                true,
-                false,
-            );
-            self.frame.draw_text_styled(
-                text,
-                text_x,
-                y,
-                font_size,
-                color_from_rgba(*color),
-                true,
-                false,
-            );
-
-            y += line_height + entry_spacing;
-        }
-
-        self.frame.end_frame();
-    }
-
     /// Render the overlay
     pub fn render(&mut self) {
-        if self.frame.is_in_move_mode() {
-            self.render_preview();
-            return;
-        }
-
         // Remove expired alerts first
         self.prune_expired();
 
-        let padding = self.frame.scaled(BASE_PADDING);
-        let line_height = self.frame.scaled(BASE_LINE_HEIGHT);
-        let entry_spacing = self.frame.scaled(BASE_ENTRY_SPACING);
+        let padding = self.frame.edge_margin();
         let font_size = self.frame.scaled(self.config.font_size as f32);
+        // Follow the font so large alerts don't run into each other
+        let line_height = self.frame.scaled(BASE_LINE_HEIGHT).max(font_size * LINE_HEIGHT_FACTOR);
+        let entry_spacing = (font_size * ENTRY_SPACING_FACTOR).max(2.0);
 
         let max_display = self.config.max_display as usize;
 
         // Compute content height for dynamic background
-        let num_entries = self.entries.len().min(max_display);
+        let samples;
+        let entries: &[AlertEntry] = if self.frame.is_in_move_mode() && self.entries.is_empty() {
+            let available = self.frame.height() as f32 - padding * 2.0;
+            samples = sample_alerts(rows_that_fit(available, line_height, entry_spacing, max_display));
+            &samples
+        } else {
+            &self.entries
+        };
+        let num_entries = entries.len().min(max_display);
         let content_height = if num_entries > 0 {
-            padding * 2.0
-                + num_entries as f32 * line_height
-                + (num_entries - 1) as f32 * entry_spacing
+            padding * 2.0 + num_entries as f32 * line_height + (num_entries - 1) as f32 * entry_spacing
         } else {
             0.0
         };
@@ -300,7 +219,7 @@ impl AlertsOverlay {
         }
 
         // Nothing to render if no alerts
-        if self.entries.is_empty() {
+        if entries.is_empty() {
             self.frame.end_frame();
             return;
         }
@@ -315,16 +234,12 @@ impl AlertsOverlay {
         // Start below top padding + font height (text draws from baseline)
         let mut y = padding + font_size;
 
-        for entry in self.entries.iter().take(max_display) {
+        for entry in entries.iter().take(max_display) {
             let opacity = entry.opacity(fade_duration);
 
             // Apply opacity to the alert's color
             let mut color = entry.color;
             color[3] = (color[3] as f32 * opacity) as u8;
-
-            // Apply opacity to shadow color
-            let mut shadow = colors::text_shadow();
-            shadow.set_alpha(shadow.alpha() * opacity);
 
             let has_icon = show_icons && entry.icon_ability_id.is_some() && entry.icon.is_some();
 
@@ -343,9 +258,7 @@ impl AlertsOverlay {
             } else {
                 std::borrow::Cow::Borrowed(entry.text.as_str())
             };
-            let (text_width, _) =
-                self.frame
-                    .measure_text_styled(&measure_text, font_size, true, false);
+            let (text_width, _) = self.frame.measure_text_styled(&measure_text, font_size, true, false);
             let group_width = if has_icon {
                 icon_size + icon_gap + text_width
             } else {
@@ -362,9 +275,7 @@ impl AlertsOverlay {
             let text_x = if has_icon {
                 let icon_y = y - icon_size;
                 if let Some(ability_id) = entry.icon_ability_id {
-                    if let Some(scaled_icon) =
-                        shared_scaled_icons().get(ability_id, icon_size_u32)
-                    {
+                    if let Some(scaled_icon) = shared_scaled_icons().get(ability_id, icon_size_u32) {
                         self.frame.draw_image(
                             &scaled_icon,
                             icon_size_u32,
@@ -380,29 +291,30 @@ impl AlertsOverlay {
                             .draw_image(rgba, img_w, img_h, group_x, icon_y, icon_size, icon_size);
                     }
                 }
+                self.frame.stroke_icon_outline(group_x, icon_y, icon_size, 2.0, opacity);
                 group_x + icon_size + icon_gap
             } else {
                 group_x
             };
 
-            self.frame.draw_text_styled(
-                &entry.text,
-                text_x + 1.0,
-                y + 1.0,
-                font_size,
-                shadow,
-                true,
-                false,
-            );
-            self.frame.draw_text_styled(
-                &entry.text,
-                text_x,
-                y,
-                font_size,
-                color_from_rgba(color),
-                true,
-                false,
-            );
+            // Heavy outline (fades with the alert): alerts float over the game world.
+            // A countdown's trailing " (secs)" takes the shared countdown colors
+            let color = color_from_rgba(color);
+            if let Some(remaining) = entry.remaining_secs
+                && let Some(split) = entry.text.rfind(" (")
+            {
+                let (label, countdown) = entry.text.split_at(split);
+                self.frame.draw_text_heavy(label, text_x, y, font_size, color, true);
+                let (label_width, _) = self.frame.measure_text_styled(label, font_size, true, false);
+                let left = remaining - entry.created_at.elapsed().as_secs_f32();
+                let mut countdown_color = colors::countdown(left);
+                countdown_color.apply_opacity(opacity);
+                self.frame
+                    .draw_text_heavy(countdown, text_x + label_width, y, font_size, countdown_color, true);
+            } else {
+                self.frame
+                    .draw_text_heavy(&entry.text, text_x, y, font_size, color, true);
+            }
 
             y += line_height + entry_spacing;
         }
@@ -432,19 +344,14 @@ impl Overlay for AlertsOverlay {
     }
 
     fn update_config(&mut self, config: OverlayConfigUpdate) {
-        if let OverlayConfigUpdate::Alerts(alerts_config, alpha, european) = config {
+        if let OverlayConfigUpdate::Alerts(alerts_config, european) = config {
             self.set_config(alerts_config);
-            self.set_background_alpha(alpha);
             self.european_number_format = european;
         }
     }
 
     fn render(&mut self) {
         AlertsOverlay::render(self);
-    }
-
-    fn poll_events(&mut self) -> bool {
-        self.frame.poll_events()
     }
 
     fn frame(&self) -> &OverlayFrame {

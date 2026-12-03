@@ -6,11 +6,12 @@ use std::sync::Arc;
 
 use baras_core::context::TimerOverlayConfig;
 
+use super::samples::{SAMPLE_ICON_ID, rows_that_fit, sample_icon};
 use super::{Overlay, OverlayConfigUpdate, OverlayData};
 use crate::frame::OverlayFrame;
 use crate::platform::{OverlayConfig, PlatformError};
 use crate::utils::{color_from_rgba, shared_scaled_icons};
-use crate::widgets::{colors, IconBarRow, ProgressBar, RowIcon};
+use crate::widgets::{IconBarRow, ProgressBar, RowIcon, colors, lighten_color};
 
 /// A single timer entry for display
 #[derive(Debug, Clone)]
@@ -108,8 +109,27 @@ const BASE_HEIGHT: f32 = 150.0;
 /// Base layout values (at BASE_WIDTH x BASE_HEIGHT)
 const BASE_BAR_HEIGHT: f32 = 18.0;
 const BASE_ENTRY_SPACING: f32 = 2.0;
-const BASE_PADDING: f32 = 6.0;
 const BASE_FONT_SIZE: f32 = 11.0;
+/// How much an emphasized timer's bar is lightened (0-1)
+const EMPHASIS_LIGHTEN: f32 = 0.35;
+/// The flash on entering the emphasis window: peak lightening, and how long
+/// it takes to settle to `EMPHASIS_LIGHTEN`
+const EMPHASIS_FLASH_LIGHTEN: f32 = 0.85;
+const EMPHASIS_FLASH_SECS: f32 = 0.4;
+
+fn sample_timers(n: usize) -> Vec<TimerEntry> {
+    const REMAINING: [f32; 3] = [45.0, 24.0, 6.0];
+    (0..n)
+        .map(|i| TimerEntry {
+            name: format!("Timer {}", i + 1),
+            remaining_secs: REMAINING[i % REMAINING.len()],
+            total_secs: 60.0,
+            color: [90, 140, 200, 255],
+            icon_ability_id: Some(SAMPLE_ICON_ID),
+            icon: Some(sample_icon()),
+        })
+        .collect()
+}
 
 /// Timer bar overlay
 pub struct TimerOverlay {
@@ -121,14 +141,8 @@ pub struct TimerOverlay {
 
 impl TimerOverlay {
     /// Create a new timer overlay
-    pub fn new(
-        window_config: OverlayConfig,
-        config: TimerOverlayConfig,
-        background_alpha: u8,
-        label: &str,
-    ) -> Result<Self, PlatformError> {
+    pub fn new(window_config: OverlayConfig, config: TimerOverlayConfig, label: &str) -> Result<Self, PlatformError> {
         let mut frame = OverlayFrame::new(window_config, BASE_WIDTH, BASE_HEIGHT)?;
-        frame.set_background_alpha(background_alpha);
         frame.set_label(label);
 
         Ok(Self {
@@ -142,11 +156,6 @@ impl TimerOverlay {
     /// Update the config
     pub fn set_config(&mut self, config: TimerOverlayConfig) {
         self.config = config;
-    }
-
-    /// Update background alpha
-    pub fn set_background_alpha(&mut self, alpha: u8) {
-        self.frame.set_background_alpha(alpha);
     }
 
     /// Update the data and pre-cache icons at current display size
@@ -165,70 +174,13 @@ impl TimerOverlay {
         self.data = data;
     }
 
-    /// Render a skeleton preview when in move mode
-    fn render_preview(&mut self) {
-        let width = self.frame.width() as f32;
-
-        let padding = self.frame.scaled(BASE_PADDING);
-        let bar_height = self.frame.scaled(BASE_BAR_HEIGHT);
-        let entry_spacing = self.frame.scaled(BASE_ENTRY_SPACING);
-        let font_scale = self.config.font_scale.clamp(0.3, 3.0);
-        let font_size = self.frame.scaled(BASE_FONT_SIZE * font_scale);
-        let font_color = color_from_rgba(self.config.font_color);
-
-        self.frame.begin_frame();
-
-        let scale = self.frame.scale_factor();
-        let row = IconBarRow::new(padding, width - padding * 2.0, bar_height, 2.0 * scale, scale);
-        let border = self.config.show_border.then(|| color_from_rgba(self.config.border_color));
-
-        let previews = [
-            ("Mechanic A", "12.3", 0.75_f32),
-            ("Mechanic B", "45.0", 0.40_f32),
-            ("Mechanic C", "1:30", 0.10_f32),
-        ];
-
-        let n = previews.len() as f32;
-        let total_bars_height = n * bar_height + (n - 1.0) * entry_spacing;
-        let window_height = self.frame.height() as f32;
-        let mut y = if self.config.stack_from_bottom {
-            (window_height - padding - total_bars_height).max(padding)
-        } else {
-            padding
-        };
-
-        for (name, time_text, progress) in &previews {
-            let accent = colors::effect_icon_bg();
-            let bar = ProgressBar::new(*name, *progress)
-                .with_fill_color(accent)
-                .with_bg_color(colors::dps_bar_bg())
-                .with_text_color(font_color)
-                .with_right_text(*time_text)
-                .with_bold_text()
-                .with_text_glow();
-            row.render(&mut self.frame, y, RowIcon::None, accent, &bar, font_size);
-            if let Some(c) = border {
-                row.outline(&mut self.frame, y, 0.8 * scale, c);
-            }
-
-            y += bar_height + entry_spacing;
-        }
-
-        self.frame.end_frame();
-    }
-
     /// Render the overlay
     pub fn render(&mut self) {
-        if self.frame.is_in_move_mode() {
-            self.render_preview();
-            return;
-        }
-
         let width = self.frame.width() as f32;
 
-        let padding = self.frame.scaled(BASE_PADDING);
+        let padding = self.frame.edge_margin();
         let bar_height = self.frame.scaled(BASE_BAR_HEIGHT);
-        let entry_spacing = self.frame.scaled(BASE_ENTRY_SPACING);
+        let entry_spacing = BASE_ENTRY_SPACING;
         let font_scale = self.config.font_scale.clamp(0.3, 3.0);
         let font_size = self.frame.scaled(BASE_FONT_SIZE * font_scale);
 
@@ -244,9 +196,17 @@ impl TimerOverlay {
 
         // Compute content height for dynamic background
         let max_display = self.config.max_display as usize;
-        let num_entries = self.data.entries.iter().take(max_display).count();
+        let samples;
+        let entries: &[TimerEntry] = if self.frame.is_in_move_mode() && self.data.entries.is_empty() {
+            let available = self.frame.height() as f32 - padding * 2.0;
+            samples = sample_timers(rows_that_fit(available, bar_height, entry_spacing, max_display));
+            &samples
+        } else {
+            &self.data.entries
+        };
+        let num_entries = entries.len().min(max_display);
         let total_bars_height = if num_entries > 0 {
-            num_entries as f32 * bar_height + (num_entries - 1).max(0) as f32 * entry_spacing
+            num_entries as f32 * bar_height + (num_entries - 1) as f32 * entry_spacing
         } else {
             0.0
         };
@@ -269,8 +229,7 @@ impl TimerOverlay {
         if self.config.dynamic_background {
             if self.config.stack_from_bottom {
                 let content_y = (bars_start_y - padding).max(0.0);
-                self.frame
-                    .begin_frame_with_content_rect(content_y, content_height);
+                self.frame.begin_frame_with_content_rect(content_y, content_height);
             } else {
                 self.frame.begin_frame_with_content_height(content_height);
             }
@@ -279,27 +238,43 @@ impl TimerOverlay {
         }
 
         // Nothing to render if no timers
-        if self.data.entries.is_empty() {
+        if entries.is_empty() {
             self.frame.end_frame();
             return;
         }
 
         let scale = self.frame.scale_factor();
-        let row = IconBarRow::new(padding, width - padding * 2.0, bar_height, 2.0 * scale, scale);
-        let border = self.config.show_border.then(|| color_from_rgba(self.config.border_color));
+        let radius = self.frame.element_radius() * scale;
+        let row = IconBarRow::new(padding, width - padding * 2.0, bar_height, radius, scale);
+        let border = self
+            .config
+            .show_border
+            .then(|| color_from_rgba(self.config.border_color));
 
         let mut y = bars_start_y;
 
         // When stacking from bottom, render the visible window in reverse so
         // the soonest-to-expire entry sits at the bottom (closest to the eye).
         let visible: Vec<&TimerEntry> = if self.config.stack_from_bottom {
-            self.data.entries.iter().take(max_display).rev().collect()
+            entries.iter().take(max_display).rev().collect()
         } else {
-            self.data.entries.iter().take(max_display).collect()
+            entries.iter().take(max_display).collect()
         };
 
+        let emphasis_secs = self.config.emphasize_under_secs;
         for entry in visible {
-            let bar_color = color_from_rgba(entry.color);
+            // Last seconds: the bar flashes bright on entering the window, then stays lightened
+            let mut bar_color = color_from_rgba(entry.color);
+            if entry.remaining_secs > 0.0 && entry.remaining_secs <= emphasis_secs {
+                // 1 on entering the window, 0 once the flash is over (or animations are off)
+                let flash = if crate::animation::is_enabled() {
+                    1.0 - ((emphasis_secs - entry.remaining_secs) / EMPHASIS_FLASH_SECS).min(1.0)
+                } else {
+                    0.0
+                };
+                let lighten = EMPHASIS_LIGHTEN + (EMPHASIS_FLASH_LIGHTEN - EMPHASIS_LIGHTEN) * flash;
+                bar_color = lighten_color(bar_color, lighten);
+            }
             let time_text = entry.format_time(self.european_number_format);
 
             let icon = match entry.icon_ability_id {
@@ -348,23 +323,17 @@ impl Overlay for TimerOverlay {
 
     fn update_config(&mut self, config: OverlayConfigUpdate) {
         // Handle both TimersA and TimersB config (same config structure)
-        let (timer_config, alpha, european) = match config {
-            OverlayConfigUpdate::TimersA(c, a, eu) | OverlayConfigUpdate::TimersB(c, a, eu) => {
-                (c, a, eu)
-            }
-            _ => return,
+        let (OverlayConfigUpdate::TimersA(timer_config, european)
+        | OverlayConfigUpdate::TimersB(timer_config, european)) = config
+        else {
+            return;
         };
         self.set_config(timer_config);
-        self.set_background_alpha(alpha);
         self.european_number_format = european;
     }
 
     fn render(&mut self) {
         TimerOverlay::render(self);
-    }
-
-    fn poll_events(&mut self) -> bool {
-        self.frame.poll_events()
     }
 
     fn frame(&self) -> &OverlayFrame {

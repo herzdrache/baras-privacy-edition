@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Instant;
 
+use super::samples::{SAMPLE_ICON_ID, rows_that_fit, sample_icon};
 use super::{Overlay, OverlayConfigUpdate, OverlayData};
 use crate::frame::OverlayFrame;
 use crate::platform::{OverlayConfig, PlatformError};
@@ -74,10 +75,20 @@ pub struct AbilityCastData {
 
 const BASE_WIDTH: f32 = 200.0;
 const BASE_HEIGHT: f32 = 240.0;
-const BASE_PADDING: f32 = 6.0;
 const BASE_ROW_SPACING: f32 = 3.0;
 const BASE_ICON_GAP: f32 = 6.0;
 const BASE_FONT_SIZE: f32 = 12.0;
+
+fn sample_casts(n: usize) -> VecDeque<AbilityCastEntry> {
+    (0..n)
+        .map(|i| AbilityCastEntry {
+            ability_id: SAMPLE_ICON_ID,
+            name: format!("Ability {}", i + 1),
+            cast_at: Instant::now(),
+            icon: Some(sample_icon()),
+        })
+        .collect()
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Overlay Implementation
@@ -91,13 +102,8 @@ pub struct AbilityCastOverlay {
 }
 
 impl AbilityCastOverlay {
-    pub fn new(
-        window_config: OverlayConfig,
-        config: AbilityCastConfig,
-        background_alpha: u8,
-    ) -> Result<Self, PlatformError> {
+    pub fn new(window_config: OverlayConfig, config: AbilityCastConfig) -> Result<Self, PlatformError> {
         let mut frame = OverlayFrame::new(window_config, BASE_WIDTH, BASE_HEIGHT)?;
-        frame.set_background_alpha(background_alpha);
         frame.set_label("Abilities Cast");
 
         Ok(Self {
@@ -110,10 +116,6 @@ impl AbilityCastOverlay {
     pub fn set_config(&mut self, config: AbilityCastConfig) {
         self.config = config;
         self.truncate();
-    }
-
-    pub fn set_background_alpha(&mut self, alpha: u8) {
-        self.frame.set_background_alpha(alpha);
     }
 
     fn icon_px(&self) -> f32 {
@@ -161,7 +163,7 @@ impl AbilityCastOverlay {
     /// Y of the first row and of the background rect for `rows` rows,
     /// honouring the stack direction.
     fn rows_origin(&self, rows: usize) -> (f32, f32) {
-        let padding = self.frame.scaled(BASE_PADDING);
+        let padding = self.frame.edge_margin();
         if !self.config.stack_from_bottom || rows == 0 {
             return (padding, 0.0);
         }
@@ -174,21 +176,15 @@ impl AbilityCastOverlay {
         if rows == 0 {
             return 0.0;
         }
-        let padding = self.frame.scaled(BASE_PADDING);
-        let spacing = self.frame.scaled(BASE_ROW_SPACING);
+        let padding = self.frame.edge_margin();
+        let spacing = BASE_ROW_SPACING;
         padding * 2.0 + rows as f32 * self.row_height() + (rows - 1) as f32 * spacing
     }
 
     /// Draw one `[icon] name` row at `y`. `icon` is the scaled cache key
     /// (ability id) plus a fallback source image when the cache misses.
-    fn draw_row(
-        &mut self,
-        y: f32,
-        name: &str,
-        icon: Option<(u64, Option<&Arc<(u32, u32, Vec<u8>)>>)>,
-        color: [u8; 4],
-    ) {
-        let padding = self.frame.scaled(BASE_PADDING);
+    fn draw_row(&mut self, y: f32, name: &str, icon: (u64, Option<&Arc<(u32, u32, Vec<u8>)>>), color: [u8; 4]) {
+        let padding = self.frame.edge_margin();
         let icon_size = self.icon_px();
         let icon_size_u32 = icon_size.round() as u32;
         let font_size = self.font_px();
@@ -196,54 +192,23 @@ impl AbilityCastOverlay {
         let icon_gap = self.frame.scaled(BASE_ICON_GAP);
 
         let icon_y = y + (row_h - icon_size) / 2.0;
-        match icon {
-            Some((ability_id, fallback)) => {
-                if let Some(scaled) = shared_scaled_icons().get(ability_id, icon_size_u32) {
-                    self.frame.draw_image(
-                        &scaled,
-                        icon_size_u32,
-                        icon_size_u32,
-                        padding,
-                        icon_y,
-                        icon_size,
-                        icon_size,
-                    );
-                } else if let Some(icon_arc) = fallback {
-                    let (w, h, ref rgba) = **icon_arc;
-                    self.frame
-                        .draw_image(rgba, w, h, padding, icon_y, icon_size, icon_size);
-                } else {
-                    self.frame.fill_rounded_rect(
-                        padding,
-                        icon_y,
-                        icon_size,
-                        icon_size,
-                        2.0,
-                        colors::effect_icon_bg(),
-                    );
-                }
-            }
-            None => {
-                self.frame.fill_rounded_rect(
-                    padding,
-                    icon_y,
-                    icon_size,
-                    icon_size,
-                    2.0,
-                    colors::effect_icon_bg(),
-                );
-                self.frame.stroke_rounded_rect_dashed(
-                    padding,
-                    icon_y,
-                    icon_size,
-                    icon_size,
-                    2.0,
-                    1.0,
-                    colors::preview_border(),
-                    3.0,
-                    2.0,
-                );
-            }
+        let (ability_id, fallback) = icon;
+        if let Some(scaled) = shared_scaled_icons().get(ability_id, icon_size_u32) {
+            self.frame.draw_image(
+                &scaled,
+                icon_size_u32,
+                icon_size_u32,
+                padding,
+                icon_y,
+                icon_size,
+                icon_size,
+            );
+        } else if let Some(icon_arc) = fallback {
+            let (w, h, ref rgba) = **icon_arc;
+            self.frame.draw_image(rgba, w, h, padding, icon_y, icon_size, icon_size);
+        } else {
+            self.frame
+                .fill_rounded_rect(padding, icon_y, icon_size, icon_size, 2.0, colors::effect_icon_bg());
         }
 
         // Text baseline vertically centred on the row
@@ -258,41 +223,21 @@ impl AbilityCastOverlay {
             true,
             false,
         );
-        self.frame.draw_text_styled(
-            name,
-            text_x,
-            text_y,
-            font_size,
-            color_from_rgba(color),
-            true,
-            false,
-        );
-    }
-
-    fn render_preview(&mut self) {
-        const PREVIEW: [&str; 3] = ["Force Leap", "Sundering Assault", "Blade Storm"];
-        let spacing = self.frame.scaled(BASE_ROW_SPACING);
-        let row_h = self.row_height();
-        let color = self.config.font_color;
-
-        self.frame.begin_frame();
-        let (mut y, _) = self.rows_origin(PREVIEW.len());
-        for name in PREVIEW {
-            self.draw_row(y, name, None, color);
-            y += row_h + spacing;
-        }
-        self.frame.end_frame();
+        self.frame
+            .draw_text_styled(name, text_x, text_y, font_size, color_from_rgba(color), true, false);
     }
 
     pub fn render(&mut self) {
-        if self.frame.is_in_move_mode() {
-            self.render_preview();
-            return;
-        }
-
         self.prune_expired();
 
-        let rows = self.entries.len();
+        let sampling = self.frame.is_in_move_mode() && self.entries.is_empty();
+        let rows = if sampling {
+            let available = self.frame.height() as f32 - self.frame.edge_margin() * 2.0;
+            let (row_h, max) = (self.row_height(), self.config.max_display as usize);
+            rows_that_fit(available, row_h, BASE_ROW_SPACING, max)
+        } else {
+            self.entries.len()
+        };
         let (mut y, bg_y) = self.rows_origin(rows);
         if self.config.dynamic_background {
             let h = self.content_height(rows);
@@ -306,24 +251,30 @@ impl AbilityCastOverlay {
             return;
         }
 
-        let spacing = self.frame.scaled(BASE_ROW_SPACING);
+        let spacing = BASE_ROW_SPACING;
         let row_h = self.row_height();
         let color = self.config.font_color;
 
         // Detach entries so rows can borrow the frame mutably. Entries are
         // newest-first; bottom-up draws them oldest-first so the newest cast
         // sits on the bottom row.
-        let entries = std::mem::take(&mut self.entries);
+        let entries = if sampling {
+            sample_casts(rows)
+        } else {
+            std::mem::take(&mut self.entries)
+        };
         let ordered: Box<dyn Iterator<Item = &AbilityCastEntry>> = if self.config.stack_from_bottom {
             Box::new(entries.iter().rev())
         } else {
             Box::new(entries.iter())
         };
         for entry in ordered {
-            self.draw_row(y, &entry.name, Some((entry.ability_id, entry.icon.as_ref())), color);
+            self.draw_row(y, &entry.name, (entry.ability_id, entry.icon.as_ref()), color);
             y += row_h + spacing;
         }
-        self.entries = entries;
+        if !sampling {
+            self.entries = entries;
+        }
 
         self.frame.end_frame();
     }
@@ -349,18 +300,13 @@ impl Overlay for AbilityCastOverlay {
     }
 
     fn update_config(&mut self, config: OverlayConfigUpdate) {
-        if let OverlayConfigUpdate::AbilityCast(cfg, alpha) = config {
+        if let OverlayConfigUpdate::AbilityCast(cfg) = config {
             self.set_config(cfg);
-            self.set_background_alpha(alpha);
         }
     }
 
     fn render(&mut self) {
         AbilityCastOverlay::render(self);
-    }
-
-    fn poll_events(&mut self) -> bool {
-        self.frame.poll_events()
     }
 
     fn frame(&self) -> &OverlayFrame {

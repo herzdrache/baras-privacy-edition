@@ -73,6 +73,9 @@ pub enum GameSignal {
     EffectRemoved {
         effect_id: i64,
         effect_name: IStr,
+        /// The ability/action on the RemoveEffect line (may be blank)
+        action_id: i64,
+        action_name: IStr,
         source_id: i64,
         source_entity_type: EntityType,
         source_name: IStr,
@@ -221,6 +224,14 @@ pub enum GameSignal {
         timestamp: NaiveDateTime,
     },
 
+    /// The area being played was re-entered as a new instance (the group
+    /// reset it). `run_started` is its run clock start when that already
+    /// happened (the start region is often crossed before any NPC is seen).
+    InstanceReset {
+        run_started: Option<NaiveDateTime>,
+        timestamp: NaiveDateTime,
+    },
+
     // Area transitions
     AreaEntered {
         area_id: i64,
@@ -339,6 +350,7 @@ impl GameSignal {
             | Self::TargetChanged { timestamp, .. }
             | Self::TargetCleared { timestamp, .. }
             | Self::OperationTimerStart { timestamp, .. }
+            | Self::InstanceReset { timestamp, .. }
             | Self::AreaEntered { timestamp, .. }
             | Self::PlayerInitialized { timestamp, .. }
             | Self::DisciplineChanged { timestamp, .. }
